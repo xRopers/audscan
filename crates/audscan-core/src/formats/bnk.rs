@@ -181,17 +181,17 @@ fn media(data: &[u8], bank: &Sections) -> Result<Vec<Media>, Reject> {
 }
 
 /// Check a replacement for a WEM in a bank or package: a whole WEM in the same byte
-/// order. `old` is the WEM it replaces. Returns a note if the codec changes.
+/// order, or for prefetch media, the start of one (pack cuts a whole one to fit). `old` is
+/// the WEM it replaces. Returns a note if the codec changes.
 pub(crate) fn check_wem(new: &[u8], old: &[u8], big_endian: bool) -> Result<Option<String>, String> {
     let old_info = parse_prefix(old).ok();
-    if let Some(note) = old_info.as_ref().and_then(|i| i.note.as_deref()).filter(|n| n.starts_with("prefetch")) {
-        return Err(format!("it's prefetch media ({note}); replace the whole sound where it's streamed from, a .wem or .pck"));
-    }
-    let info = Riff.parse(new).map_err(|e| match e {
+    let prefetch = old_info.as_ref().and_then(|i| i.note.as_deref()).is_some_and(|n| n.starts_with("prefetch"));
+    let read = if prefetch { parse_prefix(new) } else { Riff.parse(new) };
+    let info = read.map_err(|e| match e {
         Reject::Bad(reason) => format!("the replacement isn't a usable WEM: {reason}"),
         Reject::NoMatch => "the replacement isn't a WEM (a Wwise RIFF file)".to_string(),
     })?;
-    if info.size != new.len() as u64 {
+    if !prefetch && info.size != new.len() as u64 {
         return Err(format!("the replacement is {} bytes, but its RIFF header says {}", new.len(), info.size));
     }
     if !info.wwise {
@@ -267,6 +267,8 @@ pub(crate) fn replace_media(bank: &[u8], new: &BTreeMap<usize, Vec<u8>>) -> Resu
         .collect();
     let (new_data, starts) = relayout(&bank[data_section.clone()], 0, &pieces);
 
+    let data_at = data_section.start as u32;
+    let mut moved = Vec::new();
     let mut didx = bank[didx_section.clone()].to_vec();
     for ((_, tracks), (start, piece)) in ranges.iter().zip(starts.iter().zip(&pieces)) {
         let start = u32::try_from(*start).map_err(|_| "the DATA section would pass 4 GiB".to_string())?;
@@ -274,6 +276,11 @@ pub(crate) fn replace_media(bank: &[u8], new: &BTreeMap<usize, Vec<u8>>) -> Resu
             let at = list[i].entry - didx_section.start;
             put_u32(&mut didx, at + 4, start, be);
             put_u32(&mut didx, at + 8, piece.bytes.len() as u32, be);
+            let old = (data_at + piece.start as u32, list[i].range.len() as u32);
+            let new = (data_at + start, piece.bytes.len() as u32);
+            if old != new {
+                moved.push(Moved { id: list[i].id, old, new });
+            }
         }
     }
 
@@ -286,14 +293,10 @@ pub(crate) fn replace_media(bank: &[u8], new: &BTreeMap<usize, Vec<u8>>) -> Resu
             _ => bank[body.clone()].to_vec(),
         };
         if tag == b"HIRC" {
-            for (&t, bytes) in new {
-                let m = &list[t];
-                let (old_len, new_len) = (m.range.len() as u32, bytes.len() as u32);
-                if old_len != new_len {
-                    hirc_updates += update_hirc_size(&mut contents, m.id, old_len, new_len, be);
-                }
+            for m in &moved {
+                hirc_updates += update_hirc(&mut contents, m, be);
             }
-        }
+            }
         let size = u32::try_from(contents.len()).map_err(|_| "a section would pass 4 GiB".to_string())?;
         out.extend_from_slice(tag);
         out.extend_from_slice(&[0; 4]);
@@ -302,22 +305,48 @@ pub(crate) fn replace_media(bank: &[u8], new: &BTreeMap<usize, Vec<u8>>) -> Resu
         out.extend(contents);
     }
     if hirc_updates > 0 {
-        notes.push(format!("{hirc_updates} sound object(s) in HIRC updated with the new media size"));
+        notes.push(format!("{hirc_updates} field(s) in HIRC's sound objects updated with the media's new size or place"));
     }
     Ok((out, notes))
 }
 
-/// Where HIRC holds `id` followed by `old` (a sound object's source ID and in-memory media
-/// size), put `new`. Returns how many it changed.
-fn update_hirc_size(hirc: &mut [u8], id: u32, old: u32, new: u32, be: bool) -> usize {
-    let bytes = |v: u32| if be { v.to_be_bytes() } else { v.to_le_bytes() };
-    let mut pattern = bytes(id).to_vec();
-    pattern.extend_from_slice(&bytes(old));
-    let found: Vec<usize> = memchr::memmem::find_iter(hirc, &pattern).collect();
-    for &at in &found {
-        hirc[at + 4..at + 8].copy_from_slice(&bytes(new));
+/// A media file's place in the bank before and after: its offset from the bank's start and
+/// its size.
+struct Moved {
+    id: u32,
+    old: (u32, u32),
+    new: (u32, u32),
+}
+
+/// Update what HIRC records of moved or resized media, after each media ID in a sound
+/// object's source: the in-memory size 4 bytes on (as in the fixtures), 8 bytes on (Wwise
+/// 2022+, Aniimo: a cache ID between; and older Wwise's streamed and prefetch media, after
+/// a file ID), or 12 bytes on with the media's offset in the bank at 8 (older Wwise's
+/// embedded media: BioShock Infinite, 2013). A field is changed only where it holds the
+/// old value. Returns how many fields changed.
+fn update_hirc(hirc: &mut [u8], m: &Moved, be: bool) -> usize {
+    let id = if be { m.id.to_be_bytes() } else { m.id.to_le_bytes() };
+    let found: Vec<usize> = memchr::memmem::find_iter(hirc, &id).collect();
+    let ((old_offset, old_size), (new_offset, new_size)) = (m.old, m.new);
+    let mut changed = 0;
+    for i in found {
+        let holds = |h: &[u8], p: usize, v: u32| p + 4 <= h.len() && u32_at(h, p, be) == v;
+        let mut put = |h: &mut [u8], p: usize, old: u32, new: u32| {
+            if old != new {
+                put_u32(h, p, new, be);
+                changed += 1;
+            }
+        };
+        if holds(hirc, i + 4, old_size) {
+            put(hirc, i + 4, old_size, new_size);
+        } else if holds(hirc, i + 8, old_size) {
+            put(hirc, i + 8, old_size, new_size);
+        } else if holds(hirc, i + 12, old_size) && holds(hirc, i + 8, old_offset) {
+            put(hirc, i + 8, old_offset, new_offset);
+            put(hirc, i + 12, old_size, new_size);
+        }
     }
-    found.len()
+    changed
 }
 
 /// The bank grown by `extra` bytes, as zeros at the end of its DATA section (where nothing
@@ -383,5 +412,19 @@ mod tests {
     #[test]
     fn text_is_not_a_bank() {
         assert_eq!(Bnk.parse(b"BKHD is the bank header section"), Err(Reject::NoMatch));
+    }
+
+    #[test]
+    fn hirc_records_of_moved_media_are_updated_in_each_layout() {
+        let m = Moved { id: 0xAABB_CCDD, old: (0x100, 50), new: (0x180, 70) };
+        for be in [false, true] {
+            let words = |w: &[u32]| w.iter().flat_map(|&v| if be { v.to_be_bytes() } else { v.to_le_bytes() }).collect::<Vec<u8>>();
+            let id = m.id;
+            // The size right after the ID; 8 bytes on (a cache or file ID between); 12 on,
+            // after the offset in the bank; and a record whose offset doesn't match.
+            let mut hirc = words(&[id, 50, id, 7, 50, id, 9, 0x100, 50, id, 9, 0x999, 50]);
+            assert_eq!(update_hirc(&mut hirc, &m, be), 4);
+            assert_eq!(hirc, words(&[id, 70, id, 7, 70, id, 9, 0x180, 70, id, 9, 0x999, 50]));
+        }
     }
 }

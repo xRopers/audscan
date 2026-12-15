@@ -25,6 +25,7 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
+use crate::convert::prefetch::prefetch_len;
 use crate::convert::{convert_wem, ogg_opus_to_wem, wav_to_wem};
 use crate::error::{Error, Result, io_err};
 use crate::extract::{audio_bytes, split_files, track_bytes};
@@ -298,7 +299,8 @@ pub fn pack_entry(original: &[u8], entry: &AudioEntry, edit: &AudioEdit) -> Resu
 
 /// A plain WAV or an Ogg Opus file given for a Wwise WEM (a whole WEM, or a WEM in a
 /// SoundBank or package) made into a Wwise WEM like the one it replaces: PCM from the WAV,
-/// Opus from the Ogg's packets. Returns the edit to pack and notes.
+/// Opus from the Ogg's packets. A whole WEM given for prefetch media in a bank is cut to
+/// the prefetch's length (see [`prefetch_len`]). Returns the edit to pack and notes.
 fn encode_replacements(original: &[u8], entry: &AudioEntry, edit: &AudioEdit) -> std::result::Result<(AudioEdit, Vec<String>), String> {
     let encode = |new: &[u8], like: &[u8], what: &str, notes: &mut Vec<String>| {
         let (made, kind) = if new.starts_with(b"RIFF") && riff::Riff.parse(new).is_ok_and(|i| !i.wwise) {
@@ -324,7 +326,13 @@ fn encode_replacements(original: &[u8], entry: &AudioEntry, edit: &AudioEdit) ->
                 let track = entry.tracks.get(i).ok_or_else(|| format!("there is no track {i}"))?;
                 let bytes = if track.extension.as_deref() == Some("wem") {
                     let like = &original[track.offset as usize..(track.offset + track.size) as usize];
-                    encode(new, like, &format!("track {i} ({})", track.display_name()), &mut notes)?
+                    let what = format!("track {i} ({})", track.display_name());
+                    let made = encode(new, like, &what, &mut notes)?;
+                    if entry.format == Container::Bnk && track.note.as_deref().is_some_and(|n| n.starts_with("prefetch")) {
+                        cut_prefetch(made, like, &what, &track.display_name(), &mut notes)?
+                    } else {
+                        made
+                    }
                 } else {
                     new.clone()
                 };
@@ -335,6 +343,22 @@ fn encode_replacements(original: &[u8], entry: &AudioEntry, edit: &AudioEdit) ->
         other => other.clone(),
     };
     Ok((edit, notes))
+}
+
+/// A whole WEM given for prefetch media cut to the prefetch's length. Prefetch media given
+/// as they are (already cut) are kept.
+fn cut_prefetch(new: Vec<u8>, old: &[u8], what: &str, id: &str, notes: &mut Vec<String>) -> std::result::Result<Vec<u8>, String> {
+    if !riff::Riff.parse(&new).is_ok_and(|i| i.size == new.len() as u64) {
+        return Ok(new);
+    }
+    let cut = prefetch_len(&new, old).map_err(|e| format!("{what}: it's prefetch media, and cutting the new WEM to fit failed: {e}"))?;
+    if new[..cut.len] != old[..] {
+        notes.push(format!(
+            "{what}: prefetch media, so it keeps {}; the rest is streamed, so put the whole WEM where it's streamed from too ({id}.wem, or in its .pck), and in any other bank holding prefetch media {id}",
+            cut.description
+        ));
+    }
+    Ok(new[..cut.len].to_vec())
 }
 
 /// Check a whole replacement file: the same format (and for RIFF, WAV for WAV and WEM for

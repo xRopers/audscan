@@ -129,12 +129,13 @@ Otherwise audscan doesn't encode audio: make a new WEM with Wwise (in the codec 
 
 How a changed sound fits:
 
-- **Banks and packages are rebuilt.** A SoundBank's media index and data are rewritten with the media moved to fit, keeping Wwise's 16-byte alignment, and a sound object that records the media's size (in `HIRC`) gets the new one. A package's lookup tables get the new sizes and positions, each file keeping its block alignment. An FSB5 bank gets the new track's header (with its own codec setup) and data, 32-byte aligned; the track keeps its name.
+- **Banks and packages are rebuilt.** A SoundBank's media index and data are rewritten with the media moved to fit, keeping Wwise's 16-byte alignment, and the sound objects in `HIRC` get each moved media's new size and place (in the layouts of Wwise 2013 to 2022+). A package's lookup tables get the new sizes and positions, each file keeping its block alignment. An FSB5 bank gets the new track's header (with its own codec setup) and data, 32-byte aligned; the track keeps its name.
+- **Prefetch media.** A bank often keeps just the start of a streamed sound. Give it the whole new WEM (or a WAV or Ogg Opus) and pack cuts it the way Wwise does: after the first whole packet that reaches 100 ms, or as long as the old prefetch was. Put the same whole WEM where the sound is streamed from too (a loose `.wem` or a `.pck`), or the game plays the new start and then the old sound.
 - **Smaller** than the original: padded to keep its place, inside the file where its format allows (a RIFF `JUNK` chunk, a SoundBank's data section, an FSB5 bank's sample data), with zeros after it otherwise. Nothing else in the file moves.
 - **At the end of the input** (a `.bnk`, `.pck` or `.wem` on its own, or the FSB5 bank that ends an FMOD Studio `.bank`), it can grow or shrink: the output changes size, and size fields in front of it are updated: a RIFF header and chunk sizes that run to the end of the file, and an index entry giving its offset and size (the `SNDH` chunk of a `.bank`).
 - **Bigger, in the middle of an archive**, it doesn't fit, and `pack` says by how many bytes. The archive's own index would need rewriting, which audscan can't do for formats it doesn't know. Make the sound shorter, or pack the bank on its own if the game loads it as a separate file.
 
-Not yet: prefetch media (replace the whole sound where it's streamed from), FSB4 tracks one by one (replace the whole `.fsb`), and growing a file in the middle of an archive.
+Not yet: FSB4 tracks one by one (replace the whole `.fsb`), and growing a file in the middle of an archive.
 
 Checked on real games, each result scanned again and played with vgmstream r2117:
 

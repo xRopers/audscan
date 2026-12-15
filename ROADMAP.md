@@ -18,9 +18,15 @@ Not planned: Ogg Vorbis → Wwise Vorbis or FSB5 Vorbis. These need setups that 
 ## 2. Prefetch media alongside streamed media
 
 **Why.** A streamed WEM keeps its first part as prefetch media in a BNK. Replace the streamed file (in a PCK or loose) and leave the prefetch, and the game plays the old sound's start and then the new one.
-- First: `pack` warns when an edited ID also appears as prefetch media anywhere in the input (with offsets).
-- Then: rebuild that prefetch from the new WEM. Take the same number of data bytes the old one had (or the same fraction?), check what Wwise does on a real BioShock or Once Human pair, and replace it in its bank through `bnk::replace_media` (which currently refuses prefetch).
-- Check: Once Human has 688 prefetch media. Find their streamed partners and test a replacement.
+
+**Done** (`convert/prefetch.rs`; see CLAUDE.md, Pack). A whole WEM, WAV or Ogg Opus given for prefetch media is cut the way Wwise does it: after the first whole packet that reaches 100 ms, when the old prefetch was that long, or else as long as the old prefetch. On real pairs (Aniimo's 428 prefetch media and their loose WEMs; BioShock's banks and their PCK streams, Vorbis and IMA), packing each prefetch with its own stream gives the bank back unchanged. A prefetch swapped for another sound gets exactly the bytes Wwise had cut for that sound. Packing a PCK whose streams change adds a note to update the banks too.
+
+Found along the way, and fixed: HIRC records each media's size (and in 2013 Wwise its offset in the bank) 8 or 12 bytes after its ID, not 4. Pack only checked 4 bytes on, so real banks it packed kept stale values. Now every moved or resized media is updated (1,751 fields in one BioShock bank).
+
+Still open:
+- Finding the other half automatically: with one input at a time, the user packs the bank and the stream separately. Directory input (3) could link them by ID: pack a stream and every bank holding its prefetch together.
+- Once Human's 938 prefetch media: their streams are loose WEMs inside `.npk` archives, found by content rather than ID; not paired yet.
+- A game loading a bank with a new prefetch (by hand).
 
 ## 3. Directory input
 

@@ -451,6 +451,41 @@ pub(crate) fn to_ogg(w: &Wem) -> Result<Vec<u8>, ConvertError> {
     Ok(ogg.finish())
 }
 
+
+/// Where each whole audio packet ends (an offset in the file) and the samples decoded up to
+/// it, as the Ogg granules count them (the first packet gives none). Stops at the end of
+/// what's there, so it reads prefetch media too.
+pub(crate) fn packet_ends(w: &Wem) -> Result<Vec<(usize, u64)>, ConvertError> {
+    let l = layout(w)?;
+    if !(6..=13).contains(&l.blocksize_0) || !(6..=13).contains(&l.blocksize_1) {
+        return Err(invalid("block sizes out of range"));
+    }
+    let setup = packet(w, w.body.start + l.setup, l.header)?;
+    let (_, modes) = rebuild_setup(&w.data[setup], u32::from(w.channels))?;
+    let mut ends = Vec::new();
+    let (mut samples, mut previous) = (0u64, None);
+    let mut pos = w.body.start + l.first_audio;
+    while pos + l.header <= w.body.end {
+        let Ok(payload) = packet(w, pos, l.header) else { break };
+        pos = payload.end;
+        let bytes = &w.data[payload];
+        if let Some(&first) = bytes.first() {
+            let mut r = BitReader::new(std::slice::from_ref(&first));
+            if !l.modified_packets && r.read(1)? != 0 {
+                return Err(invalid("an audio packet isn't marked as audio"));
+            }
+            let mode = r.read(modes.bits)? as usize;
+            let long = *modes.blockflags.get(mode).ok_or_else(|| invalid("an audio packet names a mode that doesn't exist"))?;
+            let size = 1u64 << if long { l.blocksize_1 } else { l.blocksize_0 };
+            if let Some(prev) = previous {
+                samples += prev / 4 + size / 4;
+            }
+            previous = Some(size);
+        }
+        ends.push((pos, samples));
+    }
+    Ok(ends)
+}
 #[cfg(test)]
 mod tests {
     use super::*;

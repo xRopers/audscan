@@ -203,6 +203,13 @@ pub(crate) fn replace_files(package: &[u8], new: &BTreeMap<usize, Vec<u8>>) -> R
             put_u32(&mut out, pkg.fields[i] + 8, start_block, be);
         }
     }
+    let streamed: Vec<String> = new.keys().filter(|&&i| tracks[i].extension.as_deref() == Some("wem")).map(|&i| tracks[i].display_name()).collect();
+    if !streamed.is_empty() {
+        notes.push(format!(
+            "streamed media replaced ({}): a bank may keep the start of each as prefetch media (`scan --tracks` notes them); give such a bank the same whole WEM and pack it too, so the sound doesn't start with the old one",
+            streamed.join(", ")
+        ));
+    }
     Ok((out, notes))
 }
 

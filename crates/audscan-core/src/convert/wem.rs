@@ -24,6 +24,15 @@ pub(crate) struct Wem<'a> {
 
 impl<'a> Wem<'a> {
     pub fn parse(data: &'a [u8]) -> Result<Self, ConvertError> {
+        Self::read(data, false)
+    }
+
+    /// A WEM that may be cut short (prefetch media): its `data` chunk is what's there.
+    pub fn parse_prefix(data: &'a [u8]) -> Result<Self, ConvertError> {
+        Self::read(data, true)
+    }
+
+    fn read(data: &'a [u8], prefix: bool) -> Result<Self, ConvertError> {
         let not = || ConvertError::NotWem("not a RIFF/RIFX WAVE file".into());
         if data.len() < 12 || &data[8..12] != b"WAVE" {
             return Err(not());
@@ -34,9 +43,12 @@ impl<'a> Wem<'a> {
             _ => return Err(not()),
         };
         let r32 = |pos: usize| read_u32(data, pos, big_endian);
-        let declared = 8 + r32(4) as usize;
+        let mut declared = 8 + r32(4) as usize;
         if declared > data.len() {
-            return Err(ConvertError::Partial { have: data.len(), declared });
+            if !prefix {
+                return Err(ConvertError::Partial { have: data.len(), declared });
+            }
+            declared = data.len();
         }
         let (mut fmt, mut body, mut vorb, mut seek, mut smpl) = (None, None, None, None, None);
         let mut pos = 12;
@@ -44,6 +56,8 @@ impl<'a> Wem<'a> {
             let id = &data[pos..pos + 4];
             let start = pos + 8;
             let end = start.saturating_add(r32(pos + 4) as usize);
+            // A prefix's data chunk runs past what's there.
+            let end = if prefix && id == b"data" { end.min(declared) } else { end };
             if end > declared {
                 break;
             }

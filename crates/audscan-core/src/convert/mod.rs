@@ -8,6 +8,7 @@ mod bits;
 mod encode;
 pub(crate) mod ogg_out;
 mod opus;
+pub(crate) mod prefetch;
 mod vorbis;
 mod wem;
 

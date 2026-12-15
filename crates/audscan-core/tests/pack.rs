@@ -75,7 +75,7 @@ fn bank_media_in_the_middle_of_a_file_are_fitted_into_its_place() {
     let plan = &result.audio[0];
     assert_eq!(plan.outcome, Outcome::TracksReplaced(vec![1]));
     assert!(matches!(plan.placement, Placement::Padded { inside: true, .. }), "{:?}", plan.placement);
-    assert!(plan.notes.iter().any(|n| n.contains("1 sound object(s) in HIRC")), "{:?}", plan.notes);
+    assert!(plan.notes.iter().any(|n| n.contains("1 field(s) in HIRC")), "{:?}", plan.notes);
     let after = manifest_of(&out);
     let now = find(&after, Container::Bnk);
     assert_eq!((now.offset, now.size), (entry.offset, entry.size));
@@ -126,14 +126,43 @@ fn a_bank_that_ends_the_input_grows_and_media_must_be_wems() {
 }
 
 #[test]
-fn prefetch_media_are_refused() {
+fn whole_wems_given_for_prefetch_media_are_cut_to_fit() {
     let mut rng = Rng::new(3);
-    let wem = fx::pcm_wem(1, 48000, 1000, &mut rng);
-    let (bank, _) = fx::bnk(false, 0x88, &[(5, wem[..300].to_vec())], &mut rng);
+    // Prefetch media of 100 ms (Wwise's default; data starts at 68) and of 2 ms.
+    let (long, short) = (fx::pcm_wem(1, 48000, 20_000, &mut rng), fx::pcm_wem(1, 48000, 1000, &mut rng));
+    let (bank, _) = fx::bnk(false, 0x88, &[(5, long[..68 + 9600].to_vec()), (6, short[..300].to_vec())], &mut rng);
     let m = manifest_of(&bank);
-    let entry = find(&m, Container::Bnk);
-    let err = pack(&bank, &m, &one(entry.id, tracks(&[(0, wem)])), &PackOptions::default()).unwrap_err();
-    assert!(err.to_string().contains("prefetch media"), "{err}");
+    let entry = find(&m, Container::Bnk).clone();
+    assert!(entry.tracks.iter().all(|t| t.note.as_deref().is_some_and(|n| n.starts_with("prefetch"))));
+
+    // A new sound: as much of it as the old prefetch held, cut after a whole frame.
+    let new = fx::pcm_wem(1, 48000, 30_000, &mut rng);
+    let (out, result) = packed(&bank, &m, one(entry.id, tracks(&[(0, new.clone()), (1, new.clone())])));
+    let notes = &result.audio[0].notes;
+    assert!(notes.iter().any(|n| n.contains("track 0 (5): prefetch media, so it keeps the first 9668 of its 60068 bytes, 100 ms of audio (Wwise's default")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("track 1 (6): prefetch media, so it keeps the first 300 of its 60068 bytes, 2 ms of audio (at least as long")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("put the whole WEM where it's streamed from too (5.wem")), "{notes:?}");
+    let now = find(&manifest_of(&out), Container::Bnk).clone();
+    assert_eq!(split(&out, &now), [new[..9668].to_vec(), new[..300].to_vec()]);
+    assert_eq!(now.tracks[0].note.as_deref(), Some("prefetch: the first 9668 of 60068 bytes (the rest is streamed)"));
+
+    // A WAV is made a WEM first, then cut: its samples start at 0x40.
+    let wav = fx::pcm_wav(1, 48000, 16, 10_000, &mut rng);
+    let (out, _) = packed(&bank, &m, one(entry.id, tracks(&[(0, wav.clone())])));
+    let now = find(&manifest_of(&out), Container::Bnk).clone();
+    let data = wav.windows(4).position(|w| w == b"data").unwrap() + 8;
+    assert_eq!(split(&out, &now)[0][0x40..], wav[data..data + 9600]);
+
+    // Prefetch media given already cut go in as they are; the old bytes change nothing.
+    let (out, _) = packed(&bank, &m, one(entry.id, tracks(&[(1, new[..500].to_vec())])));
+    assert_eq!(split(&out, find(&manifest_of(&out), Container::Bnk))[1], new[..500]);
+    let (_, result) = packed(&bank, &m, one(entry.id, tracks(&[(0, long.clone()), (1, short.clone())])));
+    assert_eq!(result.changed(), 0);
+
+    // A sound shorter than the prefetch goes in whole.
+    let tiny = fx::pcm_wem(1, 48000, 50, &mut rng);
+    let (_, result) = packed(&bank, &m, one(entry.id, tracks(&[(0, tiny.clone())])));
+    assert!(result.audio[0].notes.iter().any(|n| n.contains("keeps all 168 bytes")), "{:?}", result.audio[0].notes);
 }
 
 #[test]
@@ -159,6 +188,7 @@ fn package_files_move_and_keep_their_block_alignment() {
     let pck = find(&now, Container::Pck);
     assert_eq!(split(&out, pck), [new_bank, wem, before[2].clone(), before[3].clone()]);
     assert!(pck.tracks.iter().all(|t| t.offset % 16 == 0));
+    assert!(result.audio[0].notes.iter().any(|n| n.starts_with("streamed media replaced (20): a bank may keep")), "{:?}", result.audio[0].notes);
     let languages: Vec<_> = pck.tracks.iter().map(|t| t.language.as_deref()).collect();
     assert_eq!(languages, [Some("sfx"), Some("sfx"), Some("english(us)"), Some("english(us)")]);
 
