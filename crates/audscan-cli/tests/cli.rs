@@ -170,6 +170,26 @@ fn encode_makes_wems_from_wavs_like_the_one_replaced() {
     assert!(!out.status.success());
     let json: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(json[0]["error"].as_str().unwrap().contains("resample"), "{json}");
+
+    // Ogg Opus becomes a Wwise Opus WEM.
+    let opus = dir.path().join("music.opus");
+    fs::write(&opus, ogg_opus(&mut rng)).unwrap();
+    let out = audscan().args(["encode", "--json"]).arg(&opus).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json[0]["codec"], "Wwise Opus");
+    let scan = audscan().args(["scan", "--json"]).arg(dir.path().join("music.wem")).output().unwrap();
+    let json: Value = serde_json::from_slice(&scan.stdout).unwrap();
+    assert_eq!(json["audio"][0]["codec"], "Wwise Opus (WEM)");
+}
+
+/// An Ogg Opus file: a fixture Wwise Opus WEM converted by `audscan convert`.
+fn ogg_opus(rng: &mut audscan_fixtures::Rng) -> Vec<u8> {
+    let dir = tempfile::tempdir().unwrap();
+    let wem = dir.path().join("x.wem");
+    fs::write(&wem, audscan_fixtures::wwise_opus_wem(2, 12, 11000, 312, rng)).unwrap();
+    assert!(audscan().arg("convert").arg(&wem).output().unwrap().status.success());
+    fs::read(dir.path().join("x.ogg")).unwrap()
 }
 
 #[test]

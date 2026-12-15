@@ -6,14 +6,12 @@ What to build next, in order. Scan, extract, split, WEM conversion, pack and the
 
 **Why.** Pack needs a WEM for a WEM, so anyone replacing a sound needs the Wwise authoring tool. Two kinds of WEM need no real encoder.
 
-**1a. WAV → Wwise PCM WEM. Done** (`convert/encode.rs`, `audscan encode`, pack takes `X.wav` beside `X.wem`, GUI Replace… takes WAVs; see CLAUDE.md, Pack). Any bit depth is made 16-bit. Checked on a real BioShock bank. Still open:
-- vgmstream plays the new WEMs (it's no longer on this machine).
-- A game loads a bank with a WAV-made WEM (by hand).
+**1a. WAV → Wwise PCM WEM. Done** (`convert/encode.rs`, `audscan encode`, pack takes `X.wav` beside `X.wem`, GUI Replace… takes WAVs; see CLAUDE.md, Pack). Any bit depth is made 16-bit. Checked on a real BioShock bank, and vgmstream decodes the new WEMs to exactly the WAVs given. Still open: a game loads a bank with a WAV-made WEM (by hand).
 
-**1b. Ogg Opus → Wwise Opus (0x3041).**
-- `opus.rs` run backwards: same packets; fmt with samples at +0x18, packet count at +0x1C, pre-skip at +0x20; `seek` chunk = u16 packet sizes; `data` = packets concatenated. Refuse channel mapping family ≠ 0, or more than 2 channels.
-- Check: `convert_wem` of the result gives back the original Ogg's packets and granules; vgmstream decodes the WEM to the same samples as the `.opus`; round trip on the 195 real Opus WEMs (WEM → Ogg → WEM is byte-identical, or explain why not).
-- Note: older games' Wwise may not play 0x3041. Pack already notes a codec change.
+**1b. Ogg Opus → Wwise Opus (0x3041). Done** (`ogg_opus_to_wem`; `encode`, pack (`X.opus` or `X.ogg` beside `X.wem`) and GUI Replace… take Ogg Opus; mono and stereo). The fmt layout follows vgmstream's reader. WEM → Ogg → WEM is byte-identical, and vgmstream decodes a made WEM to exactly the Ogg's samples. Still open:
+- Real Opus audio: no Opus WEM or Ogg Opus is on this machine now (Aniimo, which had 195, is uninstalled). Check with real files from opusenc or ffmpeg, and real Wwise Opus WEMs round-tripped, when there are some.
+- A game on Wwise 2019.2.3+ loads one (by hand).
+- More than 2 channels (Wwise's mapping 1 with its fixed stream layout).
 
 Not planned: Ogg Vorbis → Wwise Vorbis or FSB5 Vorbis. These need setups that match Wwise's codebook table or FMOD's setup CRCs, which an ordinary encoder doesn't produce.
 

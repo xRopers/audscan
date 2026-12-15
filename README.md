@@ -53,7 +53,7 @@ audscan extract game.pak -d audio/ --formats wem   # scan and extract in one go,
 audscan scan game.pak --formats fmod        # FSB4 and FSB5 only (and wwise: WEM, BNK, PCK)
 audscan extract game.pak -d audio/ --split --convert   # every WEM also as .ogg or .wav
 audscan convert audio/*.wem -d playable/    # convert WEM files you already have
-audscan encode voice.wav --like 12345.wem    # make a Wwise PCM WEM from a WAV (pack does this by itself)
+audscan encode voice.wav music.opus --like 12345.wem   # make WEMs from a WAV (PCM) or Ogg Opus (pack does this by itself)
 audscan pack game.pak -m manifest.json -d audio/ -o game.new.pak   # put edited files back
 ```
 
@@ -92,7 +92,7 @@ Open a file (or drop one on the window) and it's scanned straight away. Everythi
 
 **Audio > Extract all…** extracts everything, split and converted. Up and down arrows move through the list.
 
-To put sounds back, pick **Replace…** next to a file or a track and choose the new one (for a WEM, a WAV works too: it becomes a PCM WEM). It's checked straight away (the right kind of file, and whether it fits), marked as edited, and plays instead of the original (switch to **the original** to compare). **Audio > Import edits from folder…** takes every file you've changed in a folder written by Extract. The **Pack** window shows what's edited, does a dry run, and writes the packed file, which is read back and checked. The app asks before closing a file with edits that haven't been packed.
+To put sounds back, pick **Replace…** next to a file or a track and choose the new one (for a WEM, a WAV or Ogg Opus works too: it becomes a PCM or Opus WEM). It's checked straight away (the right kind of file, and whether it fits), marked as edited, and plays instead of the original (switch to **the original** to compare). **Audio > Import edits from folder…** takes every file you've changed in a folder written by Extract. The **Pack** window shows what's edited, does a dry run, and writes the packed file, which is read back and checked. The app asks before closing a file with edits that haven't been packed.
 
 ![Packing a replaced WEM in the desktop app](docs/images/audscan-gui-pack.png)
 
@@ -115,11 +115,15 @@ audscan pack game.pak -m manifest.json -d audio/ -o game.new.pak   # 4. write a 
 
 | What was found | Replace it with |
 |---|---|
-| A WAV, WEM, Ogg, FSB4 or FSB5 bank, SoundBank or package, whole | a file of the same kind: a WEM for a WEM, a WAV for a WAV; for a WEM, also a WAV (`<name>.wav` beside `<name>.wem`) |
-| A WEM or SoundBank inside a Wwise `.bnk` or `.pck` (split out as `<ID>.wem`, `<ID>.bnk`) | a WEM (or SoundBank) in the same byte order, or a WAV (`<ID>.wav` beside `<ID>.wem`) |
+| A WAV, WEM, Ogg, FSB4 or FSB5 bank, SoundBank or package, whole | a file of the same kind: a WEM for a WEM, a WAV for a WAV; for a WEM, also a WAV or Ogg Opus (`<name>.wav`, `.opus` or `.ogg` beside `<name>.wem`) |
+| A WEM or SoundBank inside a Wwise `.bnk` or `.pck` (split out as `<ID>.wem`, `<ID>.bnk`) | a WEM (or SoundBank) in the same byte order, or a WAV or Ogg Opus (`<ID>.wav`, `.opus` or `.ogg` beside `<ID>.wem`) |
 | A track of an FSB5 bank (split out as `<name>.fsb` or `.wav`) | a one-track `.fsb` of the bank's codec, from FMOD's FSBank or split out by audscan; for a PCM bank, also a WAV of its sample format |
 
-A WAV given for a WEM is made into a Wwise PCM WEM, so a Wwise game can be modded without Wwise: any PCM or float WAV, made 16-bit, at the channel count and sample rate of the WEM it replaces (resample it first if they differ). PCM is uncompressed, so it's several times the size of a Vorbis or ADPCM original; that's fine for a bank or package on its own, which can grow, but in the middle of an archive it has to fit. `audscan encode voice.wav --like 12345.wem` makes one on its own. The `.wav` files `extract --convert` writes don't count as edits until they're changed.
+A WAV given for a WEM is made into a Wwise PCM WEM, so a Wwise game can be modded without Wwise: any PCM or float WAV, made 16-bit, at the channel count and sample rate of the WEM it replaces (resample it first if they differ). PCM is uncompressed, so it's several times the size of a Vorbis or ADPCM original; that's fine for a bank or package on its own, which can grow, but in the middle of an archive it has to fit.
+
+For something smaller, an Ogg Opus file (from opusenc, ffmpeg or any Opus encoder; mono or stereo) is made into a Wwise Opus WEM holding the same packets, nothing re-encoded. It needs a game on Wwise 2019.2.3 or later, which plays that kind of Opus; the channel count must match the WEM it replaces (Opus always plays at 48 kHz, so the rate doesn't matter). Ogg Vorbis can't be used: Wwise's Vorbis needs its own codebooks.
+
+`audscan encode voice.wav --like 12345.wem` makes one on its own. The `.wav` and `.ogg` files `extract --convert` writes don't count as edits until they're changed.
 
 Otherwise audscan doesn't encode audio: make a new WEM with Wwise (in the codec the game uses) and an FSB with FMOD's FSBank. It says so when a WEM's codec changes, since the game's sound objects may expect the old one.
 

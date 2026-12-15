@@ -415,5 +415,37 @@ fn wavs_are_made_wwise_pcm_wems_where_a_wem_goes() {
     // Both the WEM and its WAV edited is ambiguous.
     std::fs::write(folder.join("101.wem"), &before[1]).unwrap();
     let err = load_edits(&data, &m, dir.path()).unwrap_err();
-    assert!(err.to_string().contains("a WAV beside it"), "{err}");
+    assert!(err.to_string().contains("101.wem and 101.wav were edited; keep one"), "{err}");
+}
+
+#[test]
+fn ogg_opus_is_made_a_wwise_opus_wem_where_a_wem_goes() {
+    let mut rng = Rng::new(11);
+    let media = vec![(201, fx::wwise_opus_wem(2, 40, 37000, 312, &mut rng)), (202, fx::wwise_opus_wem(1, 10, 9000, 312, &mut rng))];
+    let (bank, _) = fx::bnk(false, 0x88, &media, &mut rng);
+    let m = manifest_of(&bank);
+    let b = find(&m, Container::Bnk).clone();
+    // Another sound as Ogg Opus, the way a tool would write one.
+    let ogg = audscan_core::convert_wem(&fx::wwise_opus_wem(2, 25, 23000, 312, &mut rng)).unwrap().bytes;
+    let (out, result) = packed(&bank, &m, one(b.id, tracks(&[(0, ogg.clone())])));
+    assert!(result.audio[0].notes.iter().any(|n| n.contains("track 0 (201): made a Wwise Opus WEM from the Ogg Opus")), "{:?}", result.audio[0].notes);
+    let new = &split(&out, find(&manifest_of(&out), Container::Bnk))[0];
+    assert_eq!(audscan_core::convert_wem(new).unwrap().bytes.len(), ogg.len(), "back to the same Ogg");
+    assert_eq!(*new, audscan_core::ogg_opus_to_wem(&ogg, Some(&split(&bank, &b)[0])).unwrap().bytes);
+
+    // Mono for the stereo one is refused; in an extract folder, X.opus beside X.wem is an
+    // edit, and the .ogg --convert wrote isn't.
+    let fail = pack(&bank, &m, &one(b.id, tracks(&[(1, ogg.clone())])), &PackOptions::default()).unwrap_err();
+    assert!(fail.to_string().contains("remix it to match"), "{fail}");
+    let dir = tempfile::tempdir().unwrap();
+    extract_all(&bank, &m, dir.path(), &ExtractOptions { split: true, convert: true, ..ExtractOptions::default() }).unwrap();
+    let folder = dir.path().join(b.file.trim_end_matches(".bnk"));
+    assert!(folder.join("201.ogg").exists());
+    assert!(load_edits(&bank, &m, dir.path()).unwrap().edits.is_empty());
+    std::fs::write(folder.join("201.opus"), &ogg).unwrap();
+    let found = load_edits(&bank, &m, dir.path()).unwrap();
+    assert_eq!(found.edits[&b.id], tracks(&[(0, ogg.clone())]));
+    std::fs::write(folder.join("201.ogg"), &ogg[..ogg.len() - 1]).unwrap();
+    let err = load_edits(&bank, &m, dir.path()).unwrap_err();
+    assert!(err.to_string().contains("201.opus and 201.ogg were edited; keep one"), "{err}");
 }
