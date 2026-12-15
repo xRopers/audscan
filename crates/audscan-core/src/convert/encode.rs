@@ -4,10 +4,12 @@
 //!   0xFFFE, cbSize 6, 16 valid bits, the channel layout), a 4-byte `JUNK` chunk so the
 //!   samples start at 0x40, then `data`;
 //! - an Ogg Opus stream (mono or stereo) as a Wwise Opus WEM (tag 0x3041, Wwise 2019.2.3
-//!   and later), the packets copied as they are: a 0x24-byte fmt chunk (rate 48000, block
-//!   align and bits 0, cbSize 0x10; +0x12 samples per frame, +0x14 channel layout, +0x18
-//!   samples, +0x1C packet count, +0x20 pre-skip, +0x22 version 1, +0x23 mapping 0, as
-//!   vgmstream reads them), a `seek` chunk of u16 packet sizes, then the packets in `data`.
+//!   and later), the packets copied as they are: a 0x24-byte fmt chunk (rate 48000, average
+//!   bytes, block align and bits 0, cbSize 0x12; +0x12 samples per frame, +0x14 channel
+//!   layout, +0x18 samples, +0x1C packet count, +0x20 pre-skip, +0x22 version 1, +0x23
+//!   mapping 0), a `seek` chunk of u16 packet sizes, then the packets in `data`. fmt, seek
+//!   and data come out exactly as in Aniimo's WEMs. Wwise's `hash` and `akd ` chunks (a
+//!   hash and loudness figures) aren't written (61 of 2,710 real ones have no `akd ` either).
 //!
 //! The channel layout at fmt+0x14 is copied from the WEM being replaced when there is one,
 //! since its form depends on the Wwise version: older ones store a WAVEFORMATEXTENSIBLE
@@ -177,9 +179,11 @@ pub fn ogg_opus_to_wem(data: &[u8], like: Option<&[u8]>) -> Result<Encoded, Conv
     fmt.extend_from_slice(&0x3041u16.to_le_bytes());
     fmt.extend_from_slice(&channels.to_le_bytes());
     fmt.extend_from_slice(&48000u32.to_le_bytes());
-    fmt.extend_from_slice(&((data_len as u64 * 48000 / samples).min(u64::from(u32::MAX)) as u32).to_le_bytes()); // average bytes a second
+    // Average bytes a second, worked out in single precision as Wwise does (all 2,710 of
+    // Aniimo's Opus WEMs checked match).
+    fmt.extend_from_slice(&((data_len as f32 * 48000.0 / samples as f32) as u32).to_le_bytes());
     fmt.extend_from_slice(&[0; 4]); // block align, bits per sample
-    fmt.extend_from_slice(&0x10u16.to_le_bytes()); // cbSize (the last two bytes lie beyond it, as Wwise writes them)
+    fmt.extend_from_slice(&0x12u16.to_le_bytes()); // cbSize
     fmt.extend_from_slice(&(frame_samples(audio[0][0]) as u16).to_le_bytes());
     fmt.extend_from_slice(&layout.to_le_bytes());
     fmt.extend_from_slice(&(samples.min(u64::from(u32::MAX)) as u32).to_le_bytes());
@@ -388,7 +392,8 @@ mod tests {
         assert_eq!((w.tag, w.channels, w.sample_rate, w.block_align, w.bits, w.fmt_len()), (0x3041, 2, 48000, 0, 0, 0x24));
         let fields = (w.u16(f + 0x12).unwrap(), w.u32(f + 0x14).unwrap(), w.u32(f + 0x18).unwrap(), w.u32(f + 0x1C).unwrap(), w.u16(f + 0x20).unwrap());
         assert_eq!(fields, (960, 0x3102, 960 * 6 - 100 - 312, 6, 312));
-        assert_eq!(&e.bytes[f + 0x22..f + 0x24], &[1, 0], "codec version 1, mapping 0, as vgmstream requires");
+        assert_eq!(&e.bytes[f + 0x10..f + 0x12], &[0x12, 0], "cbSize as Wwise writes it");
+        assert_eq!(&e.bytes[f + 0x22..f + 0x24], &[1, 0], "codec version 1 (vgmstream requires it), mapping 0");
         let info = Riff.parse(&e.bytes).unwrap();
         assert!(info.wwise && info.size == e.bytes.len() as u64);
         assert_eq!((info.codec.as_str(), info.samples), ("Wwise Opus (WEM)", Some(960 * 6 - 100 - 312)));

@@ -8,9 +8,9 @@ What to build next, in order. Scan, extract, split, WEM conversion, pack and the
 
 **1a. WAV → Wwise PCM WEM. Done** (`convert/encode.rs`, `audscan encode`, pack takes `X.wav` beside `X.wem`, GUI Replace… takes WAVs; see CLAUDE.md, Pack). Any bit depth is made 16-bit. Checked on a real BioShock bank, and vgmstream decodes the new WEMs to exactly the WAVs given. Still open: a game loads a bank with a WAV-made WEM (by hand).
 
-**1b. Ogg Opus → Wwise Opus (0x3041). Done** (`ogg_opus_to_wem`; `encode`, pack (`X.opus` or `X.ogg` beside `X.wem`) and GUI Replace… take Ogg Opus; mono and stereo). The fmt layout follows vgmstream's reader. WEM → Ogg → WEM is byte-identical, and vgmstream decodes a made WEM to exactly the Ogg's samples. Still open:
-- Real Opus audio: no Opus WEM or Ogg Opus is on this machine now (Aniimo, which had 195, is uninstalled). Check with real files from opusenc or ffmpeg, and real Wwise Opus WEMs round-tripped, when there are some.
-- A game on Wwise 2019.2.3+ loads one (by hand).
+**1b. Ogg Opus → Wwise Opus (0x3041). Done** (`ogg_opus_to_wem`; `encode`, pack (`X.opus` or `X.ogg` beside `X.wem`) and GUI Replace… take Ogg Opus; mono and stereo). Checked on Aniimo's real Opus WEMs: round-tripped through Ogg, 2,710 of 2,710 come back with fmt, seek and data identical to Wwise's, and a real bank with a track replaced plays right in vgmstream. Still open:
+- An Ogg Opus from an ordinary encoder (opusenc, ffmpeg): its packets may use settings Wwise's own encoder doesn't (SILK or hybrid modes, other frame sizes).
+- A game on Wwise 2019.2.3+ loads one (by hand; Aniimo would do).
 - More than 2 channels (Wwise's mapping 1 with its fixed stream layout).
 
 Not planned: Ogg Vorbis → Wwise Vorbis or FSB5 Vorbis. These need setups that match Wwise's codebook table or FMOD's setup CRCs, which an ordinary encoder doesn't produce.
