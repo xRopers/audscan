@@ -9,7 +9,7 @@ What to build next, in order. Scan, extract, split, WEM conversion, pack and the
 **1a. WAV → Wwise PCM WEM. Done** (`convert/encode.rs`, `audscan encode`, pack takes `X.wav` beside `X.wem`, GUI Replace… takes WAVs; see CLAUDE.md, Pack). Any bit depth is made 16-bit. Checked on a real BioShock bank, and vgmstream decodes the new WEMs to exactly the WAVs given. Still open: a game loads a bank with a WAV-made WEM (by hand).
 
 **1b. Ogg Opus → Wwise Opus (0x3041). Done** (`ogg_opus_to_wem`; `encode`, pack (`X.opus` or `X.ogg` beside `X.wem`) and GUI Replace… take Ogg Opus; mono and stereo). Checked on Aniimo's real Opus WEMs: round-tripped through Ogg, 2,710 of 2,710 come back with fmt, seek and data identical to Wwise's, and a real bank with a track replaced plays right in vgmstream. Still open:
-- An Ogg Opus from an ordinary encoder (opusenc, ffmpeg): its packets may use settings Wwise's own encoder doesn't (SILK or hybrid modes, other frame sizes).
+- Ordinary encoders: checked with opusenc (opus-tools 0.2, libopus 1.3): mono and stereo, default, SILK (12k), hybrid (24k), 60 ms and 2.5 ms frames, hard CBR; vgmstream decodes every WEM to exactly the `.opus`'s samples, at the source's length. ffmpeg not tried.
 - A game on Wwise 2019.2.3+ loads one (by hand; Aniimo would do).
 - More than 2 channels (Wwise's mapping 1 with its fixed stream layout).
 
