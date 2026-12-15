@@ -3,10 +3,12 @@ use std::process::ExitCode;
 
 use anyhow::{Result, bail};
 use audscan_core::{
-    AudioEntry, AudioPlan, Container, ConvertError, ExtractOptions, FoundAudio, Manifest, Outcome, PackOptions, Placement,
+    AnyManifest, AudioEntry, AudioPlan, Container, ConvertError, ExtractOptions, ExtractedFile, FoundAudio, Manifest, Outcome, PackOptions, Placement,
     Rejected, ScanOptions, SourceInfo, convert_wem, extract_all, input, load_edits, ogg_opus_to_wem, pack, scan, wav_to_wem,
 };
 use clap::{Args, Parser, Subcommand};
+
+mod folder;
 use serde::Serialize;
 
 #[derive(Parser)]
@@ -22,8 +24,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Find audio and optionally write a manifest
+    /// Find audio and optionally write a manifest. Given a folder, every file under it is
+    /// scanned (several at a time) and one manifest covers them all
     Scan {
+        /// A file, or a folder
         file: PathBuf,
         /// Write the manifest here
         #[arg(short, long, value_name = "MANIFEST")]
@@ -34,14 +38,19 @@ enum Command {
         /// List every track of an FMOD bank, and every file in a Wwise bank or package
         #[arg(long)]
         tracks: bool,
+        /// For a folder: list the audio in each file, not just how much each holds
+        #[arg(long)]
+        each: bool,
         #[command(flatten)]
         filters: ScanArgs,
     },
     /// Extract the audio listed in a manifest (or found by a fresh scan if no manifest is
-    /// given), each as a file of its own: .wav, .wem, .fsb, .ogg, .bnk or .pck
+    /// given), each as a file of its own: .wav, .wem, .fsb, .ogg, .bnk or .pck. Given a
+    /// folder, each file's audio goes to <DIR>/<its path in the folder>/
     Extract {
+        /// A file, or a folder
         file: PathBuf,
-        /// Manifest from `audscan scan -o`
+        /// Manifest from `audscan scan -o` (for a folder, from scanning the folder)
         #[arg(short, long)]
         manifest: Option<PathBuf>,
         /// Output directory
@@ -68,8 +77,10 @@ enum Command {
     /// changed track split out of a bank or package (a .wem or .bnk; for FSB5 a one-track
     /// .fsb of the bank's codec, or a .wav for a PCM bank). Banks are rebuilt around new
     /// tracks. A file that shrinks is padded to keep its place; one that grows only fits
-    /// at the end of the input
+    /// at the end of the input. Given a folder, each file with a folder of edits under --dir
+    /// is packed, and those that change are written to the same place under --output
     Pack {
+        /// A file, or a folder
         file: PathBuf,
         /// Manifest from `audscan scan -o` [default: scan the input again]
         #[arg(short, long)]
@@ -77,7 +88,8 @@ enum Command {
         /// Folder written by `audscan extract` (with `--split` to edit tracks)
         #[arg(short = 'd', long = "dir", value_name = "DIR")]
         dir: PathBuf,
-        /// Output file [default: <input stem>.packed.<ext> next to the input]
+        /// Output file [default: <input stem>.packed.<ext> next to the input]; for a folder,
+        /// an output folder [default: <folder>.packed next to it]
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// Show what would change without writing anything
@@ -163,7 +175,11 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
-        Command::Scan { file, output, show_rejected, tracks, filters } => {
+        Command::Scan { file, output, show_rejected, tracks, each, filters } => {
+            if file.is_dir() {
+                let show = folder::ScanShow { json: cli.json, each, tracks, show_rejected };
+                return folder::scan_folder(&file, output.as_deref(), &filters, show);
+            }
             let data = input::open(&file)?;
             let opts = filters.options();
             let report = scan(&data, &opts);
@@ -309,6 +325,10 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Command::Pack { file, manifest, dir, output, dry_run, force, filters } => {
+            if file.is_dir() {
+                let args = folder::PackArgs { manifest: manifest.as_deref(), dir: &dir, output, dry_run, force, json: cli.json };
+                return folder::pack_folder(&file, args, &filters);
+            }
             let data = input::open(&file)?;
             let manifest = load_or_scan(&file, &data, manifest.as_deref(), &filters)?;
             let found = load_edits(&data, &manifest, &dir)?;
@@ -356,26 +376,18 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Command::Extract { file, manifest, dir, force, split, convert, filters } => {
+            let opts = ExtractOptions { verify_source: !force, split, convert };
+            if file.is_dir() {
+                return folder::extract_folder(&file, manifest.as_deref(), &dir, &opts, &filters, cli.json);
+            }
             let data = input::open(&file)?;
             let manifest = load_or_scan(&file, &data, manifest.as_deref(), &filters)?;
             if manifest.audio.is_empty() {
                 bail!("no audio to extract");
             }
-            let files = extract_all(&data, &manifest, &dir, &ExtractOptions { verify_source: !force, split, convert })?;
+            let files = extract_all(&data, &manifest, &dir, &opts)?;
             if cli.json {
-                let rows: Vec<_> = files
-                    .iter()
-                    .map(|f| ExtractJson {
-                        id: f.id,
-                        offset: f.offset,
-                        path: f.path.display().to_string(),
-                        size: f.size,
-                        split: f.split.iter().map(|p| p.display().to_string()).collect(),
-                        converted: f.converted.iter().map(|p| p.display().to_string()).collect(),
-                        not_converted: f.not_converted.iter().map(|(p, e)| (p.display().to_string(), e.to_string())).collect(),
-                        convert_notes: f.convert_notes.iter().map(|(p, n)| (p.display().to_string(), n.clone())).collect(),
-                    })
-                    .collect();
+                let rows: Vec<_> = files.iter().map(ExtractJson::from).collect();
                 print_json(&rows)?;
             } else {
                 println!("{} audio file(s) extracted to {}", files.len(), dir.display());
@@ -398,7 +410,10 @@ fn run(cli: Cli) -> Result<()> {
 /// The manifest at `path`, or one from scanning `data` now.
 fn load_or_scan(file: &Path, data: &[u8], path: Option<&Path>, filters: &ScanArgs) -> Result<Manifest> {
     Ok(match path {
-        Some(path) => Manifest::load(path)?,
+        Some(path) => match AnyManifest::load(path)? {
+            AnyManifest::File(m) => m,
+            AnyManifest::Dir(_) => bail!("{} is a folder's manifest; give the folder, or a manifest of this file", path.display()),
+        },
         None => {
             let opts = filters.options();
             let found = scan(data, &opts).audio;
@@ -605,5 +620,20 @@ fn same_file(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
+    }
+}
+
+impl From<&ExtractedFile> for ExtractJson {
+    fn from(f: &ExtractedFile) -> Self {
+        Self {
+            id: f.id,
+            offset: f.offset,
+            path: f.path.display().to_string(),
+            size: f.size,
+            split: f.split.iter().map(|p| p.display().to_string()).collect(),
+            converted: f.converted.iter().map(|p| p.display().to_string()).collect(),
+            not_converted: f.not_converted.iter().map(|(p, e)| (p.display().to_string(), e.to_string())).collect(),
+            convert_notes: f.convert_notes.iter().map(|(p, n)| (p.display().to_string(), n.clone())).collect(),
+        }
     }
 }

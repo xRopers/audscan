@@ -24,18 +24,19 @@ Not planned: Ogg Vorbis → Wwise Vorbis or FSB5 Vorbis. These need setups that 
 Found along the way, and fixed: HIRC records each media's size (and in 2013 Wwise its offset in the bank) 8 or 12 bytes after its ID, not 4. Pack only checked 4 bytes on, so real banks it packed kept stale values. Now every moved or resized media is updated (1,751 fields in one BioShock bank).
 
 Still open:
-- Finding the other half automatically: with one input at a time, the user packs the bank and the stream separately. Directory input (3) could link them by ID: pack a stream and every bank holding its prefetch together.
+- Finding the other half automatically: done for folders (item 3); packing one file at a time still needs both packed by hand.
 - Once Human's 938 prefetch media: their streams are loose WEMs inside `.npk` archives, found by content rather than ID; not paired yet.
 - A game loading a bank with a new prefetch (by hand).
 
 ## 3. Directory input
 
-**Why.** `scan`, `extract` and `pack` take one file; a game is hundreds of archives, and a mod often touches several.
-- `scan DIR` (and several files or a glob): files scanned in parallel; one manifest v2 with a `source` path per entry, or a manifest per file under `-d`; to be decided. Manifest v1 must still load.
-- `extract DIR -d out/`: output mirrors the input tree (`out/<relative path>/<offset>.<ext>`).
-- `pack DIR -d out/ -o newdir/`: writes only the inputs that changed.
+**Why.** `scan`, `extract` and `pack` took one file; a game is hundreds of archives, and a mod often touches several.
+
+**Done in the CLI** (`tree.rs`, CLI `folder.rs`; see README, Folders). `scan DIR` scans files in parallel and writes one manifest: version 2, a version 1 manifest per file, so version 1 manifests still load. `extract DIR -d out/` mirrors the tree; `pack DIR -d out/ -o mod/` writes only the files that change, and nothing unless all of them pack. Pack also links a streamed sound's halves by ID within a language: edit the stream or the prefetch and the other copies follow (item 2's open point). Checked on Once Human's whole folder (122 GB, 30 s warm, same results as file by file), BioShock's DLCA audio and Aniimo's banks.
+
+Still open:
 - GUI: open a folder, file strip shows every file.
-- Check: the Once Human run (81 GB) in one command, same totals as before; fixtures for a small tree.
+- Several files or a glob as input (only one file or one folder now).
 
 ## 4. Wwise names
 

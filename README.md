@@ -55,6 +55,9 @@ audscan extract game.pak -d audio/ --split --convert   # every WEM also as .ogg 
 audscan convert audio/*.wem -d playable/    # convert WEM files you already have
 audscan encode voice.wav music.opus --like 12345.wem   # make WEMs from a WAV (PCM) or Ogg Opus (pack does this by itself)
 audscan pack game.pak -m manifest.json -d audio/ -o game.new.pak   # put edited files back
+audscan scan Game/ -o manifest.json        # a whole folder: every file, several at a time
+audscan extract Game/ -d audio/ --split    # each file's audio in audio/<its path>/
+audscan pack Game/ -d audio/ -o mod/       # only the files that change, at their paths under mod/
 ```
 
 ```
@@ -76,7 +79,7 @@ audscan pack game.pak -m manifest.json -d audio/ -o game.new.pak   # put edited 
 
 The rows starting `#` list what's inside a bank or package (`--tracks`).
 
-Every command takes `--json`. The input is never modified. `extract` and `pack` refuse a file that no longer matches the manifest (`--force` overrides). `--show-rejected` lists headers that look like audio but can't be used, and why (a WAV with no `fmt ` chunk, a file cut off by the end of the input...).
+Every command takes `--json`. The input is never modified. Given a folder, `scan`, `extract` and `pack` work through every file under it (see [Folders](#folders)). `extract` and `pack` refuse a file that no longer matches the manifest (`--force` overrides). `--show-rejected` lists headers that look like audio but can't be used, and why (a WAV with no `fmt ` chunk, a file cut off by the end of the input...).
 
 ## Desktop app
 
@@ -143,6 +146,16 @@ Checked on real games, each result scanned again and played with vgmstream r2117
 - **BioShock Infinite**: 3 WEMs replaced in the 486 MB SFX package, one growing from 388 KB to 10.9 MB. All 613 files in the new package are the intended ones, with their IDs and languages.
 - **Slay the Spire 2**: in a `.bank` cut out of the game, a track swapped for one 3.5 times its size. The RIFF, `SNDH` and `SND` sizes are updated, and vgmstream plays all 6 tracks, the new one exactly as its source.
 - **Once Human**: a WEM in the middle of a 287 MB archive replaced by a smaller one: padded with `JUNK`, nothing else in the archive changed, and it decodes exactly as the replacement.
+
+## Folders
+
+A game is usually many archives. Give `scan`, `extract` or `pack` a folder and they work on every file under it:
+
+- `scan Game/` scans every file, several at a time, and prints a line for each file that holds audio (`--each` lists the audio in each one). `-o` writes one manifest for the folder (version 2: a version 1 manifest per file, its path relative to the folder). Once Human's 1,725 files (122 GB) take about 30 seconds once they're in the disk cache.
+- `extract Game/ -d audio/` writes each file's audio to `audio/<its path in the folder>/`, the same as extracting that file alone into that folder.
+- `pack Game/ -d audio/ -o mod/` packs each file that has a folder of edits and writes only the ones that change, at the same paths under `mod/`, ready to copy over the game's files. Nothing is written unless every file packs and verifies. The output folder can't be inside the input.
+
+A streamed Wwise sound has two halves: the whole sound (in a `.pck`, or a loose `<ID>.wem`) and its first part, kept as prefetch media in one or more banks. When `pack` is given a folder, editing either half is enough: the same new sound goes to every other copy of that ID in the folder, and the banks' prefetch is cut from it. Each copy it adds is listed as `linked`. Localized sounds share their ID across languages, so a copy is only linked within the same language: a package names each file's language, and a bank's comes from a folder named after one (`English(US)/`). In BioShock Infinite's first DLC, one English voice line edited in its package reached the prefetch media in the 4 English banks holding it, and none of the other 5 languages.
 
 ## Formats
 

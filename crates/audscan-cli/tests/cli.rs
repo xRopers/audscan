@@ -259,3 +259,82 @@ fn pack_puts_edited_files_and_tracks_back() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("overwrite the input"));
 }
+
+#[test]
+fn a_folder_is_scanned_extracted_and_packed_file_by_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let game = dir.path().join("game");
+    fs::create_dir_all(game.join("sounds").join("vo")).unwrap();
+    let mut rng = audscan_fixtures::Rng::new(7);
+    let wem = audscan_fixtures::pcm_wem(1, 48000, 300, &mut rng);
+    let (bank, _) = audscan_fixtures::bnk(false, 0x88, &[(11, wem.clone()), (12, audscan_fixtures::pcm_wem(1, 48000, 200, &mut rng))], &mut rng);
+    fs::write(game.join("sounds").join("vo").join("lines.bnk"), &bank).unwrap();
+    fs::write(game.join("sounds").join("one.wem"), &wem).unwrap();
+    fs::write(game.join("readme.txt"), b"no audio here").unwrap();
+
+    // Scan: one line per file with audio, and a folder manifest.
+    let manifest = dir.path().join("m.json");
+    let out = audscan().arg("scan").arg(&game).arg("-o").arg(&manifest).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("sounds/one.wem: 1 wem"), "{text}");
+    assert!(text.contains("sounds/vo/lines.bnk: 1 bnk"), "{text}");
+    assert!(text.contains("2 audio file(s) in 2 of 3 files scanned"), "{text}");
+    let m: Value = serde_json::from_str(&fs::read_to_string(&manifest).unwrap()).unwrap();
+    assert_eq!(m["version"], 2);
+    assert_eq!(m["scanned"], 3);
+    let paths: Vec<_> = m["files"].as_array().unwrap().iter().map(|f| f["source"]["path"].as_str().unwrap()).collect();
+    assert_eq!(paths, ["sounds/one.wem", "sounds/vo/lines.bnk"]);
+    let out = audscan().args(["scan", "--each", "--tracks"]).arg(&game).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("== sounds/vo/lines.bnk (1 audio file(s))"));
+
+    // Extract: each file's audio under its own path; the folder manifest works with -m.
+    let x = dir.path().join("x");
+    let out = audscan().arg("extract").arg(&game).arg("-m").arg(&manifest).arg("-d").arg(&x).arg("--split").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let split = x.join("sounds").join("vo").join("lines.bnk").join("00000000").join("11.wem");
+    assert_eq!(fs::read(&split).unwrap(), wem);
+    assert!(x.join("sounds").join("one.wem").join("00000000.wem").exists());
+
+    // Pack: only the changed file is written, at its place under the output folder.
+    let new = audscan_fixtures::pcm_wem(1, 48000, 900, &mut rng);
+    fs::write(&split, &new).unwrap();
+    let packed = dir.path().join("mod");
+    let out = audscan().arg("pack").arg(&game).arg("-d").arg(&x).arg("-o").arg(&packed).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}{text}", String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("== sounds/vo/lines.bnk (1 changed"), "{text}");
+    assert!(text.contains("1 other file(s) have an extract folder but no edits"), "{text}");
+    assert!(text.contains("1 file(s) packed into"), "{text}");
+    let written: Vec<_> = walk(&packed);
+    assert_eq!(written, [packed.join("sounds").join("vo").join("lines.bnk")]);
+    let out = audscan().args(["extract", "--split"]).arg(&written[0]).arg("-d").arg(dir.path().join("check")).output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(fs::read(dir.path().join("check").join("00000000").join("11.wem")).unwrap(), new);
+
+    // The same with the folder manifest; a one-file manifest, or an output inside the
+    // input, is refused.
+    let again = dir.path().join("mod2");
+    let out = audscan().arg("pack").arg(&game).arg("-m").arg(&manifest).arg("-d").arg(&x).arg("-o").arg(&again).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(fs::read(again.join("sounds").join("vo").join("lines.bnk")).unwrap(), fs::read(&written[0]).unwrap());
+    let one = dir.path().join("one.json");
+    assert!(audscan().arg("scan").arg(game.join("sounds").join("one.wem")).arg("-o").arg(&one).output().unwrap().status.success());
+    let out = audscan().arg("extract").arg(&game).arg("-m").arg(&one).arg("-d").arg(&x).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("is a manifest of one file"));
+    let out = audscan().arg("extract").arg(game.join("sounds").join("one.wem")).arg("-m").arg(&manifest).arg("-d").arg(&x).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("is a folder's manifest"));
+    let out = audscan().arg("pack").arg(&game).arg("-d").arg(&x).arg("-o").arg(game.join("out")).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("inside the input folder"));
+}
+
+/// Every file under `dir`, sorted.
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() { out.extend(walk(&path)) } else { out.push(path) }
+    }
+    out.sort();
+    out
+}
