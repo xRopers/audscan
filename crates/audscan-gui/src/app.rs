@@ -231,7 +231,8 @@ impl App {
             (Some(t), _) if t.extension.as_deref() == Some("bnk") => ("a SoundBank", &["bnk"]),
             (Some(_), audscan_core::Container::Fsb5) if entry.codec.starts_with("PCM") => ("a WAV or one-track FSB5", &["wav", "fsb"]),
             (Some(_), audscan_core::Container::Fsb5) => ("a one-track FSB5", &["fsb"]),
-            (Some(_), _) => ("a WEM", &["wem"]),
+            (Some(_), _) => ("a WEM, or a WAV to make a PCM WEM of", &["wem", "wav"]),
+            (None, audscan_core::Container::Riff) if entry.wwise => ("a WEM, or a WAV to make a PCM WEM of", &["wem", "wav"]),
             (None, _) => ("a file of the same kind", &[entry.extension()]),
         };
         let title = format!("Replacement for {} ({kind})", session::describe(selection));

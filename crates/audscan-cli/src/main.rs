@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use anyhow::{Result, bail};
 use audscan_core::{
     AudioEntry, AudioPlan, Container, ConvertError, ExtractOptions, FoundAudio, Manifest, Outcome, PackOptions, Placement,
-    Rejected, ScanOptions, SourceInfo, convert_wem, extract_all, input, load_edits, pack, scan,
+    Rejected, ScanOptions, SourceInfo, convert_wem, extract_all, input, load_edits, pack, scan, wav_to_wem,
 };
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
@@ -99,6 +99,21 @@ enum Command {
         /// Output directory [default: next to each input]
         #[arg(short = 'd', long = "dir", value_name = "DIR")]
         dir: Option<PathBuf>,
+    },
+    /// Make Wwise PCM WEMs from WAV files (PCM of any bit depth or float, made 16-bit),
+    /// written next to each as <name>.wem or into --dir. `pack` does this by itself for a
+    /// .wav put beside a .wem in an extract folder
+    Encode {
+        /// .wav files
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Output directory [default: next to each input]
+        #[arg(short = 'd', long = "dir", value_name = "DIR")]
+        dir: Option<PathBuf>,
+        /// The WEM to be replaced: the WAV must have its channels and sample rate, and the
+        /// new WEM gets its byte order
+        #[arg(long, value_name = "WEM")]
+        like: Option<PathBuf>,
     },
 }
 
@@ -228,6 +243,62 @@ fn run(cli: Cli) -> Result<()> {
             }
             if failed > 0 {
                 bail!("{failed} file(s) couldn't be converted");
+            }
+        }
+        Command::Encode { files, dir, like } => {
+            let like = like.map(std::fs::read).transpose()?;
+            let results: Vec<_> = files
+                .iter()
+                .map(|input| {
+                    let result = (|| -> Result<(PathBuf, Vec<String>)> {
+                        let e = wav_to_wem(&std::fs::read(input)?, like.as_deref())?;
+                        let name = input.with_extension("wem");
+                        let out = match &dir {
+                            Some(d) => d.join(name.file_name().unwrap()),
+                            None => name,
+                        };
+                        if same_file(&out, input) {
+                            bail!("the output would overwrite the input");
+                        }
+                        if let Some(d) = &dir {
+                            std::fs::create_dir_all(d)?;
+                        }
+                        std::fs::write(&out, &e.bytes)?;
+                        Ok((out, e.notes))
+                    })();
+                    (input, result)
+                })
+                .collect();
+            let failed = results.iter().filter(|(_, r)| r.is_err()).count();
+            if cli.json {
+                let rows: Vec<_> = results
+                    .iter()
+                    .map(|(input, r)| match r {
+                        Ok((out, notes)) => serde_json::json!({
+                            "input": input.display().to_string(),
+                            "output": out.display().to_string(),
+                            "notes": notes,
+                        }),
+                        Err(e) => serde_json::json!({ "input": input.display().to_string(), "error": format!("{e:#}") }),
+                    })
+                    .collect();
+                print_json(&rows)?;
+            } else {
+                for (input, r) in &results {
+                    match r {
+                        Ok((out, notes)) => {
+                            println!("{} -> {} (Wwise PCM 16-bit)", input.display(), out.display());
+                            for note in notes {
+                                println!("    note: {note}");
+                            }
+                        }
+                        Err(e) => println!("{}: {e:#}", input.display()),
+                    }
+                }
+                println!("{} made, {failed} not", results.len() - failed);
+            }
+            if failed > 0 {
+                bail!("{failed} file(s) couldn't be made WEMs");
             }
         }
         Command::Pack { file, manifest, dir, output, dry_run, force, filters } => {

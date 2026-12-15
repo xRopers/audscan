@@ -19,7 +19,7 @@ pub mod output;
 pub mod pack;
 pub mod scan;
 
-pub use convert::{ConvertError, Converted, convert_wem};
+pub use convert::{ConvertError, Converted, Encoded, convert_wem, wav_to_wem};
 pub use decode::{Pcm, decode_file};
 pub use error::{Error, Result};
 pub use extract::{ExtractOptions, ExtractedFile, audio_bytes, extract_all, track_bytes};

@@ -25,9 +25,10 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
+use crate::convert::{convert_wem, wav_to_wem};
 use crate::error::{Error, Result, io_err};
 use crate::extract::{audio_bytes, split_files, track_bytes};
-use crate::format::{Container, Reject, format_for};
+use crate::format::{AudioFormat, Container, Reject, format_for};
 use crate::formats::{bnk, fsb5, pck, riff};
 use crate::input;
 use crate::manifest::{AudioEntry, Manifest};
@@ -270,7 +271,8 @@ pub fn pack(data: &[u8], manifest: &Manifest, edits: &Edits, opts: &PackOptions)
 /// happened, and notes. Any size; [`pack`] fits it into the input.
 pub fn pack_entry(original: &[u8], entry: &AudioEntry, edit: &AudioEdit) -> Result<(Vec<u8>, Outcome, Vec<String>)> {
     let fail = |reason: String| Error::Edit { id: entry.id, offset: entry.offset, reason };
-    let (bytes, outcome, notes) = match edit {
+    let (edit, encoded) = encode_wavs(original, entry, edit).map_err(fail)?;
+    let (bytes, outcome, mut notes) = match &edit {
         AudioEdit::File(new) => (new.clone(), Outcome::Replaced, check_file(new, entry).map_err(fail)?),
         AudioEdit::Tracks(tracks) => {
             if tracks.is_empty() {
@@ -290,7 +292,42 @@ pub fn pack_entry(original: &[u8], entry: &AudioEntry, edit: &AudioEdit) -> Resu
     if bytes == original {
         return Ok((bytes, Outcome::Unchanged, Vec::new()));
     }
+    notes.splice(0..0, encoded);
     Ok((bytes, outcome, notes))
+}
+
+/// A plain WAV given for a Wwise WEM (a whole WEM, or a WEM in a SoundBank or package)
+/// made into a Wwise PCM WEM like the one it replaces. Returns the edit to pack and notes.
+fn encode_wavs(original: &[u8], entry: &AudioEntry, edit: &AudioEdit) -> std::result::Result<(AudioEdit, Vec<String>), String> {
+    let plain_wav = |b: &[u8]| b.starts_with(b"RIFF") && riff::Riff.parse(b).is_ok_and(|i| !i.wwise);
+    let encode = |wav: &[u8], like: &[u8], what: &str, notes: &mut Vec<String>| {
+        let e = wav_to_wem(wav, Some(like)).map_err(|e| format!("{what}: making a WEM from the WAV: {e}"))?;
+        notes.push(format!("{what}: made a Wwise PCM WEM from the WAV"));
+        notes.extend(e.notes.into_iter().map(|n| format!("{what}: {n}")));
+        Ok::<_, String>(e.bytes)
+    };
+    let mut notes = Vec::new();
+    let edit = match edit {
+        AudioEdit::File(new) if entry.format == Container::Riff && entry.wwise && plain_wav(new) => {
+            AudioEdit::File(encode(new, original, "the replacement", &mut notes)?)
+        }
+        AudioEdit::Tracks(tracks) if matches!(entry.format, Container::Bnk | Container::Pck) => {
+            let mut out = BTreeMap::new();
+            for (&i, new) in tracks {
+                let track = entry.tracks.get(i).ok_or_else(|| format!("there is no track {i}"))?;
+                let bytes = if track.extension.as_deref() == Some("wem") && plain_wav(new) {
+                    let like = &original[track.offset as usize..(track.offset + track.size) as usize];
+                    encode(new, like, &format!("track {i} ({})", track.display_name()), &mut notes)?
+                } else {
+                    new.clone()
+                };
+                out.insert(i, bytes);
+            }
+            AudioEdit::Tracks(out)
+        }
+        other => other.clone(),
+    };
+    Ok((edit, notes))
 }
 
 /// Check a whole replacement file: the same format (and for RIFF, WAV for WAV and WEM for
@@ -434,17 +471,35 @@ pub fn load_edits(data: &[u8], manifest: &Manifest, dir: &Path) -> Result<FoundE
             }
             None => None,
         };
+        let whole = match (whole, if entry.wwise { wav_beside(&path, original, &mut found.unchanged)? } else { None }) {
+            (Some(_), Some(_)) => return Err(fail(format!("both {} and a WAV beside it were edited; keep one", entry.file))),
+            (wem, wav) => wem.or(wav),
+        };
         let mut tracks = BTreeMap::new();
         let folder = dir.join(entry.file.rsplit_once('.').map_or(entry.file.as_str(), |(stem, _)| stem));
         for (name, index) in split_files(entry)? {
-            let Some(bytes) = read_if_there(&folder.join(&name))? else { continue };
-            if track_bytes(entry, original, index)?.as_ref() == bytes.as_slice() {
-                found.unchanged += 1;
-            } else if entry.format == Container::Fsb4 {
+            let path = folder.join(&name);
+            let original_track = track_bytes(entry, original, index)?;
+            let edited = match read_if_there(&path)? {
+                Some(bytes) if original_track.as_ref() == bytes.as_slice() => {
+                    found.unchanged += 1;
+                    None
+                }
+                other => other,
+            };
+            let wav = match name.ends_with(".wem") && matches!(entry.format, Container::Bnk | Container::Pck) {
+                true => wav_beside(&path, &original_track, &mut found.unchanged)?,
+                false => None,
+            };
+            let bytes = match (edited, wav) {
+                (Some(_), Some(_)) => return Err(fail(format!("both {name} and a WAV beside it were edited; keep one"))),
+                (None, None) => continue,
+                (wem, wav) => wem.or(wav).unwrap(),
+            };
+            if entry.format == Container::Fsb4 {
                 return Err(fail(format!("{name} was edited, but FSB4 tracks can't be put back one by one yet; replace the whole .fsb")));
-            } else {
-                tracks.insert(index, bytes);
             }
+            tracks.insert(index, bytes);
         }
         match (whole, tracks.is_empty()) {
             (Some(_), false) => {
@@ -460,6 +515,17 @@ pub fn load_edits(data: &[u8], manifest: &Manifest, dir: &Path) -> Result<FoundE
         }
     }
     Ok(found)
+}
+
+/// A WAV beside a WEM's file (`X.wav` for `X.wem`) if it's an edit: there, and not the WAV
+/// `extract --convert` writes from the original WEM (which counts as unchanged).
+fn wav_beside(wem_path: &Path, original: &[u8], unchanged: &mut usize) -> Result<Option<Vec<u8>>> {
+    let Some(bytes) = read_if_there(&wem_path.with_extension("wav"))? else { return Ok(None) };
+    if convert_wem(original).is_ok_and(|c| c.extension == "wav" && c.bytes == bytes) {
+        *unchanged += 1;
+        return Ok(None);
+    }
+    Ok(Some(bytes))
 }
 
 fn read_if_there(path: &Path) -> Result<Option<Vec<u8>>> {

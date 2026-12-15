@@ -114,7 +114,7 @@ fn a_bank_that_ends_the_input_grows_and_media_must_be_wems() {
     assert_eq!(split(&out, find(&now, Container::Bnk)), [new, before[1].clone(), before[2].clone()]);
 
     let fail = |edit: AudioEdit| pack(&data, &m, &one(entry.id, edit), &PackOptions::default()).unwrap_err().to_string();
-    assert!(fail(tracks(&[(0, fx::pcm_wav(1, 48000, 16, 10, &mut rng))])).contains("plain WAV"));
+    assert!(fail(tracks(&[(0, fx::pcm_wav(1, 44100, 16, 10, &mut rng))])).contains("resample or remix"));
     assert!(fail(tracks(&[(0, b"not audio".to_vec())])).contains("isn't a WEM"));
     assert!(fail(tracks(&[(7, before[0].clone())])).contains("no track 7"));
     let mut cut = before[0].clone();
@@ -309,7 +309,7 @@ fn whole_files_are_replaced_and_padded_to_fit() {
     assert_eq!(now.audio[2].size, smaller_ogg.len() as u64);
 
     let fail = |id: u32, file: Vec<u8>| pack(&data, &m, &one(id, AudioEdit::File(file)), &PackOptions::default()).unwrap_err().to_string();
-    assert!(fail(e.id, short.clone()).contains("plain WAV"));
+    assert!(fail(e.id, short.clone()).contains("resample or remix"), "a WAV for a WEM must match its format");
     assert!(fail(w.id, wem.clone()).contains("is a Wwise WEM"));
     assert!(fail(w.id, ogg.clone()).contains("isn't a wav file"));
     assert!(fail(o.id, fx::ogg_stream(0x77, &fx::vorbis_head(2, 44100), &[(900, 1), (900, 2)], true, &mut rng)).contains("bytes too big"));
@@ -364,4 +364,56 @@ fn edits_are_found_in_an_extract_folder_and_written_verified() {
     std::fs::write(out_dir.join(&b.file), &bank_bytes[..bank_bytes.len() - 1]).unwrap();
     let err = load_edits(&data, &m, &out_dir).unwrap_err();
     assert!(err.to_string().contains("keep one kind of edit"), "{err}");
+}
+
+#[test]
+fn wavs_are_made_wwise_pcm_wems_where_a_wem_goes() {
+    let mut rng = Rng::new(10);
+    let loose = fx::pcm_wem(2, 48000, 300, &mut rng);
+    let mut data = rng.bytes(64);
+    data.extend_from_slice(&loose);
+    data.extend(rng.bytes(64));
+    data.extend_from_slice(&bank(&mut rng));
+    let m = manifest_of(&data);
+    let (e, b) = (m.audio[0].clone(), find(&m, Container::Bnk).clone());
+    assert!(e.wwise);
+    let before = split(&data, &b);
+
+    // A 24-bit stereo WAV for the Vorbis WEM: made a 16-bit PCM WEM, the codec change noted.
+    let wav = fx::pcm_wav(2, 48000, 24, 50, &mut rng);
+    let (out, result) = packed(&data, &m, one(b.id, tracks(&[(2, wav.clone())])));
+    let notes = &result.audio[0].notes;
+    assert!(notes.iter().any(|n| n.contains("track 2 (103): made a Wwise PCM WEM")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("made 16-bit from PCM 24-bit")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("codec changes from Wwise Vorbis to PCM 16-bit")), "{notes:?}");
+    let new = split(&out, find(&manifest_of(&out), Container::Bnk))[2].clone();
+    assert_eq!(new, audscan_core::wav_to_wem(&wav, Some(&before[2])).unwrap().bytes);
+    let pcm = audscan_core::decode_file(&new).unwrap();
+    let expected: Vec<i16> = wav_samples(&wav, 50, 6).chunks(3).map(|s| i16::from_le_bytes([s[1], s[2]]).saturating_add(i16::from(s[0] >= 0x80))).collect();
+    assert_eq!((pcm.channels, pcm.samples), (2, expected));
+
+    // In an extract folder: X.wav beside X.wem. The WAVs --convert wrote are unchanged.
+    let dir = tempfile::tempdir().unwrap();
+    extract_all(&data, &m, dir.path(), &ExtractOptions { split: true, convert: true, ..ExtractOptions::default() }).unwrap();
+    let found = load_edits(&data, &m, dir.path()).unwrap();
+    assert!(found.edits.is_empty());
+    assert_eq!(found.unchanged, 2 + 1 + 3 + 2, "the WEM and its WAV, the bank, its three WEMs and the two PCM ones' WAVs");
+    let folder = dir.path().join(b.file.trim_end_matches(".bnk"));
+    let mono = fx::pcm_wav(1, 48000, 16, 80, &mut rng);
+    std::fs::write(folder.join("101.wav"), &mono).unwrap();
+    let whole = fx::pcm_wav(2, 48000, 16, 120, &mut rng);
+    std::fs::write(dir.path().join(&e.file).with_extension("wav"), &whole).unwrap();
+    let found = load_edits(&data, &m, dir.path()).unwrap();
+    assert_eq!(found.edits[&b.id], tracks(&[(0, mono.clone())]));
+    assert_eq!(found.edits[&e.id], AudioEdit::File(whole.clone()));
+    let (out, result) = packed(&data, &m, found.edits);
+    assert!(matches!(result.audio[0].placement, Placement::Padded { inside: true, .. }), "smaller: JUNK inside");
+    let now = manifest_of(&out);
+    assert_eq!((now.audio[0].wwise, now.audio[0].codec.as_str(), now.audio[0].samples), (true, "PCM 16-bit", Some(120)));
+    assert_eq!(split(&out, find(&now, Container::Bnk))[0], audscan_core::wav_to_wem(&mono, None).unwrap().bytes);
+
+    // Both the WEM and its WAV edited is ambiguous.
+    std::fs::write(folder.join("101.wem"), &before[1]).unwrap();
+    let err = load_edits(&data, &m, dir.path()).unwrap_err();
+    assert!(err.to_string().contains("a WAV beside it"), "{err}");
 }

@@ -150,6 +150,29 @@ fn convert_writes_ogg_and_wav_and_reports_what_it_cant() {
 }
 
 #[test]
+fn encode_makes_wems_from_wavs_like_the_one_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rng = audscan_fixtures::Rng::new(13);
+    let wav = dir.path().join("voice.wav");
+    fs::write(&wav, audscan_fixtures::pcm_wav(1, 48000, 24, 100, &mut rng)).unwrap();
+    let like = dir.path().join("old.wem");
+    fs::write(&like, audscan_fixtures::wwise_pcm_wem(1, 50, &mut rng)).unwrap(); // 44100 Hz
+    let out = audscan().arg("encode").arg(&wav).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("made 16-bit from PCM 24-bit") && text.contains("1 made, 0 not"), "{text}");
+    let scan = audscan().args(["scan", "--json"]).arg(dir.path().join("voice.wem")).output().unwrap();
+    let json: Value = serde_json::from_slice(&scan.stdout).unwrap();
+    assert_eq!((json["audio"][0]["codec"].as_str(), json["audio"][0]["wwise"].as_bool()), (Some("PCM 16-bit"), Some(true)));
+
+    // Not at the rate of the WEM it's to replace.
+    let out = audscan().args(["encode", "--json", "--like"]).arg(&like).arg(&wav).output().unwrap();
+    assert!(!out.status.success());
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(json[0]["error"].as_str().unwrap().contains("resample"), "{json}");
+}
+
+#[test]
 fn extract_convert_turns_wems_into_ogg() {
     let dir = tempfile::tempdir().unwrap();
     let mut rng = audscan_fixtures::Rng::new(12);

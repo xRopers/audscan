@@ -1,0 +1,63 @@
+# audscan roadmap
+
+What to build next, in order. Scan, extract, split, WEM conversion, pack and the desktop app are done (see CLAUDE.md, Status). Each item says why it matters, what it covers, how to check it, and anything that needs a decision first.
+
+## 1. Make replacements without Wwise
+
+**Why.** Pack needs a WEM for a WEM, so anyone replacing a sound needs the Wwise authoring tool. Two kinds of WEM need no real encoder.
+
+**1a. WAV → Wwise PCM WEM. Done** (`convert/encode.rs`, `audscan encode`, pack takes `X.wav` beside `X.wem`, GUI Replace… takes WAVs; see CLAUDE.md, Pack). Any bit depth is made 16-bit. Checked on a real BioShock bank. Still open:
+- vgmstream plays the new WEMs (it's no longer on this machine).
+- A game loads a bank with a WAV-made WEM (by hand).
+
+**1b. Ogg Opus → Wwise Opus (0x3041).**
+- `opus.rs` run backwards: same packets; fmt with samples at +0x18, packet count at +0x1C, pre-skip at +0x20; `seek` chunk = u16 packet sizes; `data` = packets concatenated. Refuse channel mapping family ≠ 0, or more than 2 channels.
+- Check: `convert_wem` of the result gives back the original Ogg's packets and granules; vgmstream decodes the WEM to the same samples as the `.opus`; round trip on the 195 real Opus WEMs (WEM → Ogg → WEM is byte-identical, or explain why not).
+- Note: older games' Wwise may not play 0x3041. Pack already notes a codec change.
+
+Not planned: Ogg Vorbis → Wwise Vorbis or FSB5 Vorbis. These need setups that match Wwise's codebook table or FMOD's setup CRCs, which an ordinary encoder doesn't produce.
+
+## 2. Prefetch media alongside streamed media
+
+**Why.** A streamed WEM keeps its first part as prefetch media in a BNK. Replace the streamed file (in a PCK or loose) and leave the prefetch, and the game plays the old sound's start and then the new one.
+- First: `pack` warns when an edited ID also appears as prefetch media anywhere in the input (with offsets).
+- Then: rebuild that prefetch from the new WEM. Take the same number of data bytes the old one had (or the same fraction?), check what Wwise does on a real BioShock or Once Human pair, and replace it in its bank through `bnk::replace_media` (which currently refuses prefetch).
+- Check: Once Human has 688 prefetch media. Find their streamed partners and test a replacement.
+
+## 3. Directory input
+
+**Why.** `scan`, `extract` and `pack` take one file; a game is hundreds of archives, and a mod often touches several.
+- `scan DIR` (and several files or a glob): files scanned in parallel; one manifest v2 with a `source` path per entry, or a manifest per file under `-d`; to be decided. Manifest v1 must still load.
+- `extract DIR -d out/`: output mirrors the input tree (`out/<relative path>/<offset>.<ext>`).
+- `pack DIR -d out/ -o newdir/`: writes only the inputs that changed.
+- GUI: open a folder, file strip shows every file.
+- Check: the Once Human run (81 GB) in one command, same totals as before; fixtures for a small tree.
+
+## 4. Wwise names
+
+**Why.** Tracks are IDs (`4294967297`), so finding the sound to replace is guesswork.
+- Parse `HIRC` enough to link media IDs to Sound objects, and those to Events (and music tracks). Read `STID` for bank names inside PCKs.
+- `--names list.txt`: hash each line with Wwise's FNV-1 32-bit, lowercase, and match it against event, bank and media IDs. Show names in `scan --tracks`, the manifest, split filenames (opt-in, `ID_name.wem`?) and the GUI (search box).
+- Music: report source durations and clip ranges from music tracks. Pack can then warn when a replaced music source is a different length (HIRC may cut it off).
+- Check: a hand-made HIRC fixture; real Aniimo and BioShock banks (count of media reached from an event).
+
+## 5. FSB5 Vorbis → Ogg
+
+**Why.** FMOD Vorbis (all 2,509 Slay the Spire 2 tracks) splits only to `.fsb`, and the GUI can't play it.
+- FMOD strips the Vorbis setup header and keeps a CRC32 of it; a table of known setups rebuilds it (vgmstream has one). Then rewrap packets as `vorbis.rs` does.
+- **Ask first:** where the setup table comes from and its license (vgmstream is ISC, already in `data/COPYING-vgmstream`; check the table's own origin) before downloading it.
+- Check: all 2,509 StS2 tracks convert; vgmstream decodes each to the same samples; the GUI plays them.
+
+## 6. More formats and sources
+
+- **CRI:** ADX, HCA (`HCA\0`, possibly with the top bit of each magic byte set when encrypted), AWB (`AFS2`) and ACB (`@UTF`). Common in Japanese games; not on CLAUDE.md's build order yet.
+- **From CLAUDE.md's build order:** FSB3, XWB/XSB, AIFF/AIFC, MP3 frames (opt-in).
+- **Inside compressed streams** through `zscan-core` (Unity LZ4 bundles, zlib paks): scan the decompressed data and report a nested offset.
+
+## 7. Smaller items
+
+- `extract --dedupe`: write each CRC once; the manifest records duplicates.
+- Loop points in WAV output: a `smpl` chunk in converted PCM/IMA/PTADPCM WAVs (from the WEM's `smpl`) and in split FSB4/FSB5 WAVs (from their loop fields).
+- Conversion gaps: Opus 0x3040 and 0x3039, Opus with more than 2 channels (mapping family 1), Vorbis 0x28/0x2C layouts and inline codebooks.
+- Pack gaps: FSB4 tracks one by one; growing a file mid-archive (needs the archive's index).
+- GUI: search by ID or name, multi-select extract/convert, playback outside Windows (needs a GPL-2.0-compatible backend; cpal is Apache-only).

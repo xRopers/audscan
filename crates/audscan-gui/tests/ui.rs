@@ -213,6 +213,28 @@ fn replace_a_track_preview_it_and_pack() {
 }
 
 #[test]
+fn a_wav_replaces_a_wem_track_as_a_pcm_wem() {
+    let input = input();
+    let mut h = harness();
+    open(&mut h, &input);
+    let manifest = h.state().session.scanned.as_ref().unwrap().manifest.clone();
+    let (id, t, track) = manifest
+        .audio
+        .iter()
+        .filter(|a| a.format == audscan_core::Container::Bnk)
+        .find_map(|a| a.tracks.iter().enumerate().find(|(_, t)| t.codec.as_deref() == Some("PCM 16-bit") && t.note.is_none()).map(|(i, t)| (a.id, i, t.clone())))
+        .expect("a bank with a whole PCM WEM");
+    let selection = Selection { id, track: Some(t) };
+    let mut rng = audscan_fixtures::Rng::new(6);
+    let wav = input.path.with_file_name("line.wav");
+    std::fs::write(&wav, audscan_fixtures::pcm_wav(track.channels, track.sample_rate, 16, 20, &mut rng)).unwrap();
+    h.state_mut().replace_with(selection, wav.clone());
+    settle(&mut h);
+    assert_eq!(h.state().session.edit_path(selection), Some(&wav));
+    assert!(h.state().session.log.iter().any(|l| l.text.contains("made a Wwise PCM WEM from the WAV")), "{:?}", h.state().session.log);
+}
+
+#[test]
 fn unpacked_edits_are_confirmed_before_they_are_dropped() {
     let input = input();
     let mut h = harness();
