@@ -12,12 +12,13 @@
 //!   ID turns up.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::Result;
 use crate::format::{Container, Track};
+use crate::manifest::AudioEntry;
 use crate::formats::hirc::{self, Detail, Hirc};
 use crate::scan::FoundAudio;
 
@@ -425,17 +426,29 @@ impl Names {
     /// packages, the banks in packages, and a whole WEM named `<ID>.wem` (`path` is the
     /// scanned file's).
     pub fn apply(&self, links: &Links, path: &Path, audio: &mut [FoundAudio]) {
-        let loose_id = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<u32>().ok());
         for a in audio {
-            if a.container == Container::Riff && a.info.wwise && a.offset == 0 && a.info.size > 0 {
-                if let Some(id) = loose_id {
-                    a.info.naming = self.naming(links, id, false);
-                }
-                continue;
+            let loose = a.container == Container::Riff && a.info.wwise && a.offset == 0;
+            self.apply_one(links, path, loose, &mut a.info.naming, &mut a.info.tracks);
+        }
+    }
+
+    /// [`Names::apply`] for a manifest's entries (to name them again with more names).
+    pub fn apply_entries(&self, links: &Links, path: &Path, entries: &mut [AudioEntry]) {
+        for e in entries {
+            let loose = e.format == Container::Riff && e.wwise && e.offset == 0;
+            self.apply_one(links, path, loose, &mut e.naming, &mut e.tracks);
+        }
+    }
+
+    fn apply_one(&self, links: &Links, path: &Path, loose: bool, naming: &mut Naming, tracks: &mut [Track]) {
+        if loose {
+            if let Some(id) = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<u32>().ok()) {
+                *naming = self.naming(links, id, false);
             }
-            for t in &mut a.info.tracks {
-                apply_track(self, links, t);
-            }
+            return;
+        }
+        for t in tracks {
+            apply_track(self, links, t);
         }
     }
 }
@@ -446,6 +459,53 @@ fn apply_track(names: &Names, links: &Links, t: &mut Track) {
         Some("wem") => t.naming = names.naming(links, id, false),
         Some("bnk") => t.naming = names.naming(links, id, true),
         _ => {}
+    }
+}
+
+/// Wwise's `SoundbanksInfo` files in a file's folder, or else the nearest of the two above
+/// it (games keep banks in a folder under it, or one per language).
+pub fn info_files_near(file: &Path) -> Vec<PathBuf> {
+    let Ok(full) = file.canonicalize() else { return Vec::new() };
+    // Windows gives `\\?\` paths back; those print badly and the plain form works.
+    let full = PathBuf::from(full.to_string_lossy().trim_start_matches(r"\\?\").to_string());
+    for dir in full.ancestors().skip(1).take(3) {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        let mut found: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_file() && p.file_name().is_some_and(|n| INFO_FILES.contains(&n.to_string_lossy().to_lowercase().as_str())))
+            .collect();
+        if !found.is_empty() {
+            found.sort();
+            return found;
+        }
+    }
+    Vec::new()
+}
+
+/// Name what a scan of one file found: events from its own banks, names from `names` and
+/// from any `SoundbanksInfo` file near it ([`info_files_near`]). Returns the files read.
+pub fn name_file(path: &Path, data: &[u8], audio: &mut [FoundAudio], names: Names) -> Result<Vec<PathBuf>> {
+    let named = NamedFile::new(path, data, audio, names)?;
+    named.names.apply(&named.links, path, audio);
+    Ok(named.info_files)
+}
+
+/// What [`name_file`] works from, kept to name a file's audio again with more names.
+#[derive(Debug, Clone, Default)]
+pub struct NamedFile {
+    pub links: Links,
+    /// The names given, and those of the `SoundbanksInfo` files read.
+    pub names: Names,
+    pub info_files: Vec<PathBuf>,
+}
+
+impl NamedFile {
+    pub fn new(path: &Path, data: &[u8], audio: &[FoundAudio], mut names: Names) -> Result<NamedFile> {
+        let info_files = info_files_near(path);
+        for f in &info_files {
+            names.merge(Names::load(f)?);
+        }
+        Ok(NamedFile { links: Links::build(&bank_hircs(data, audio)), names, info_files })
     }
 }
 

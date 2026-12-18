@@ -3,10 +3,10 @@ use std::process::ExitCode;
 
 use anyhow::{Result, bail};
 use audscan_core::{
-    AnyManifest, AudioEntry, AudioPlan, Container, ConvertError, ExtractOptions, ExtractedFile, FoundAudio, Links, Manifest, Names, Outcome, PackOptions, Placement,
+    AnyManifest, AudioEntry, AudioPlan, Container, ConvertError, ExtractOptions, ExtractedFile, FoundAudio, Manifest, Names, Outcome, PackOptions, Placement,
     Rejected, ScanOptions, SourceInfo, convert_wem, extract_all, input, load_edits, ogg_opus_to_wem, pack, scan, wav_to_wem,
 };
-use audscan_core::names::{INFO_FILES, bank_hircs};
+use audscan_core::names::name_file;
 use clap::{Args, Parser, Subcommand};
 
 mod folder;
@@ -190,15 +190,12 @@ fn run(cli: Cli) -> Result<()> {
             let data = input::open(&file)?;
             let opts = filters.options();
             let mut report = scan(&data, &opts);
-            let mut names = extra;
-            for info in info_files_beside(&file) {
-                names.merge(Names::load(&info)?);
+            let names = extra;
+            for info in name_file(&file, &data, &mut report.audio, names)? {
                 if !cli.json {
                     println!("names from {}", info.display());
                 }
             }
-            let links = Links::build(&bank_hircs(&data, &report.audio));
-            names.apply(&links, &file, &mut report.audio);
             let manifest = Manifest::new(SourceInfo::describe(&file, &data), opts, &report.audio);
             if let Some(path) = &output {
                 manifest.save(path)?;
@@ -644,25 +641,6 @@ fn load_names(paths: &[PathBuf]) -> Result<Names> {
     Ok(names)
 }
 
-/// Wwise's `SoundbanksInfo` files in a file's folder, or else the nearest of the two above
-/// it (games keep banks in a folder under it, or one per language).
-fn info_files_beside(file: &Path) -> Vec<PathBuf> {
-    let Ok(full) = file.canonicalize() else { return Vec::new() };
-    // Windows gives `\\?\` paths back; those print badly and the plain form works.
-    let full = PathBuf::from(full.to_string_lossy().trim_start_matches(r"\\?\").to_string());
-    for dir in full.ancestors().skip(1).take(3) {
-        let Ok(entries) = std::fs::read_dir(dir) else { continue };
-        let mut found: Vec<PathBuf> = entries
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.is_file() && p.file_name().is_some_and(|n| INFO_FILES.contains(&n.to_string_lossy().to_lowercase().as_str())))
-            .collect();
-        if !found.is_empty() {
-            found.sort();
-            return found;
-        }
-    }
-    Vec::new()
-}
 
 fn print_rejected(rejected: &[Rejected]) {
     println!("Not usable:");

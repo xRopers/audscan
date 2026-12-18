@@ -27,7 +27,7 @@ pub use error::{Error, Result};
 pub use extract::{ExtractOptions, ExtractedFile, audio_bytes, extract_all, track_bytes};
 pub use format::{AudioFormat, AudioInfo, Container, Reject, Track, format_for};
 pub use manifest::{AudioEntry, Manifest, SourceInfo};
-pub use names::{EventRef, Links, Names, Naming};
+pub use names::{EventRef, Links, NamedFile, Names, Naming};
 pub use pack::{AudioEdit, AudioPlan, Edits, FieldUpdate, FoundEdits, Outcome, PackOptions, PackResult, Placement, load_edits, pack, pack_entry};
 pub use scan::{FoundAudio, Rejected, ScanOptions, ScanReport, audio_at, scan};
 pub use tree::{AnyManifest, DirManifest, DirScan, FileScan, StreamPlace, link_streamed, list_files, relative_name, scan_dir, stream_places, under};

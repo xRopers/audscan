@@ -264,3 +264,43 @@ fn unpacked_edits_are_confirmed_before_they_are_dropped() {
     assert!(h.state().session.file.is_none());
     assert!(h.state().session.edits.is_empty());
 }
+
+#[test]
+fn wwise_names_beside_the_file_name_its_tracks_and_the_filter_finds_them() {
+    let input = input();
+    let mut h = harness();
+    open(&mut h, &input);
+    let manifest = h.state().session.scanned.as_ref().unwrap().manifest.clone();
+    let (id, t, media) = manifest
+        .audio
+        .iter()
+        .filter(|a| a.format == audscan_core::Container::Bnk)
+        .find_map(|a| a.tracks.iter().position(|t| t.id.is_some()).map(|i| (a.id, i, a.tracks[i].id.unwrap())))
+        .expect("a bank with media");
+    let event = audscan_core::formats::hirc::name_id("Play_Footstep_Gravel");
+    let xml = format!(
+        r#"<SoundBanksInfo><SoundBanks><SoundBank Id="1"><ShortName>Bank</ShortName><Media>
+<File Id="{media}"><ShortName>Footstep_Gravel_01.wav</ShortName></File></Media><Events>
+<Event Id="{event}" Name="Play_Footstep_Gravel"><MediaRefs><MediaRef Id="{media}"/></MediaRefs></Event>
+</Events></SoundBank></SoundBanks></SoundBanksInfo>"#
+    );
+    std::fs::write(input.path.with_file_name("SoundbanksInfo.xml"), xml).unwrap();
+    h.state_mut().request(Action::Rescan);
+    settle(&mut h);
+
+    let track = &h.state().session.audio().iter().find(|a| a.id == id).unwrap().tracks[t];
+    assert_eq!(track.naming.wwise_name.as_deref(), Some("Footstep_Gravel_01.wav"));
+    assert_eq!(track.naming.events[0].name.as_deref(), Some("Play_Footstep_Gravel"));
+    assert!(h.state().session.log.iter().any(|l| l.text.starts_with("Wwise names from")));
+
+    h.state_mut().filter = "gravel".into();
+    h.state_mut().select(Selection { id, track: Some(t) });
+    h.run_steps(3);
+    let entry = h.state().session.audio().iter().find(|a| a.id == id).unwrap();
+    if entry.tracks.len() > 1 {
+        h.get_by_label_contains("tracks match the filter");
+    }
+    h.get_by_label("Footstep_Gravel_01");
+    // In the tracks table and the player pane.
+    assert!(h.query_all_by_label_contains("Play_Footstep_Gravel").count() >= 2);
+}

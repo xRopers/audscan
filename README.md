@@ -90,11 +90,11 @@ audscan-gui [FILE]
 
 Open a file (or drop one on the window) and it's scanned straight away. Everything found is listed in a table you can sort and filter (by format, codec, name or offset), and a strip along the top shows where each file sits. Click one to see its details:
 
-- a bank or package lists its tracks (names or Wwise IDs, languages, codecs, lengths); pick one;
+- a bank or package lists its tracks (names or Wwise IDs, languages, codecs, lengths, and for Wwise the events that play each one: see [Wwise names](#wwise-names)); pick one;
 - the waveform of the selected sound; **Play** (or Space) plays it, and clicking the waveform plays from there;
 - **Save file…** or **Save track…** writes it as it is; **Save as Ogg/WAV…** converts a WEM; **Extract tracks…** splits a whole bank.
 
-**Audio > Extract all…** extracts everything, split and converted. Up and down arrows move through the list.
+**Audio > Extract all…** extracts everything, split and converted. Up and down arrows move through the list. The filter also matches Wwise names and events, and narrows a bank's track list to the matching tracks. A `SoundbanksInfo` file near the opened file is read by itself; **Audio > Load Wwise names…** adds any other list.
 
 To put sounds back, pick **Replace…** next to a file or a track and choose the new one (for a WEM, a WAV or Ogg Opus works too: it becomes a PCM or Opus WEM). It's checked straight away (the right kind of file, and whether it fits), marked as edited, and plays instead of the original (switch to **the original** to compare). **Audio > Import edits from folder…** takes every file you've changed in a folder written by Extract. The **Pack** window shows what's edited, does a dry run, and writes the packed file, which is read back and checked. The app asks before closing a file with edits that haven't been packed.
 

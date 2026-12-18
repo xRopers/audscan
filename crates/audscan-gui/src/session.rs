@@ -19,7 +19,7 @@ use audscan_core::input::{self, Input};
 use audscan_core::extract::split_files;
 use audscan_core::{
     AudioEdit, AudioEntry, AudioPlan, Edits, ExtractOptions, FieldUpdate, Manifest, Outcome, PackOptions, Pcm, Placement,
-    Rejected, ScanOptions, SourceInfo, audio_bytes, convert_wem, decode_file, extract_all, load_edits, pack, scan, track_bytes,
+    NamedFile, Names, Rejected, ScanOptions, SourceInfo, audio_bytes, convert_wem, decode_file, extract_all, load_edits, pack, scan, track_bytes,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +56,8 @@ pub struct Scanned {
     pub manifest: Manifest,
     pub rejected: Vec<Rejected>,
     pub seconds: f64,
+    /// What Wwise names and events come from (kept to add name lists later).
+    pub named: NamedFile,
 }
 
 /// A found file, or one track of a bank or package.
@@ -123,6 +125,8 @@ pub struct Session {
     pub log: Vec<LogLine>,
     /// Bumped whenever the file or scan changes, so views can drop caches.
     pub generation: u64,
+    /// Name lists loaded by the user (Audio > Load Wwise names), used for every file opened.
+    pub names: Names,
 }
 
 impl Session {
@@ -161,14 +165,34 @@ impl Session {
                 n => format!(", {n} header(s) that look like audio but can't be used"),
             }
         ));
+        self.log_names(&scanned);
         self.file = Some(file);
         self.scanned = Some(scanned);
         self.generation += 1;
         self.clear_edits();
     }
 
+    fn log_names(&mut self, scanned: &Scanned) {
+        for f in &scanned.named.info_files {
+            self.info(format!("Wwise names from {}", f.display()));
+        }
+    }
+
+    /// Use a name list from now on, and name the open file's sounds with it (edits kept).
+    pub fn add_names(&mut self, path: &Path, names: Names) {
+        let count = names.names.len() + names.files.len();
+        self.names.merge(names.clone());
+        if let (Some(file), Some(scanned)) = (&self.file, &mut self.scanned) {
+            scanned.named.names.merge(names);
+            scanned.named.names.apply_entries(&scanned.named.links, &file.path, &mut scanned.manifest.audio);
+            self.generation += 1;
+        }
+        self.info(format!("{}: {count} name(s) loaded", path.display()));
+    }
+
     pub fn set_scanned(&mut self, scanned: Scanned) {
         self.info(format!("scan: {} audio file(s) in {:.2} s", scanned.manifest.audio.len(), scanned.seconds));
+        self.log_names(&scanned);
         self.scanned = Some(scanned);
         self.generation += 1;
         self.clear_edits();
@@ -275,17 +299,30 @@ pub fn open_file(path: &Path) -> Result<OpenFile> {
     Ok(OpenFile { path: path.to_path_buf(), data: Arc::new(data) })
 }
 
-pub fn run_scan(file: &OpenFile, opts: &ScanOptions) -> Scanned {
+/// Scan, and name the Wwise sounds found (from the file's banks, `names`, and a
+/// `SoundbanksInfo` file near it).
+pub fn run_scan(file: &OpenFile, opts: &ScanOptions, names: &Names) -> Scanned {
     let start = Instant::now();
-    let report = scan(&file.data, opts);
+    let mut report = scan(&file.data, opts);
+    // An unreadable SoundbanksInfo only costs the names.
+    let named = NamedFile::new(&file.path, &file.data, &report.audio, names.clone())
+        .unwrap_or_else(|_| NamedFile::new(Path::new(""), &file.data, &report.audio, names.clone()).unwrap_or_default());
+    named.names.apply(&named.links, &file.path, &mut report.audio);
     let manifest = Manifest::new(SourceInfo::describe(&file.path, &file.data), opts.clone(), &report.audio);
-    Scanned { manifest, rejected: report.rejected, seconds: start.elapsed().as_secs_f64() }
+    Scanned { manifest, rejected: report.rejected, seconds: start.elapsed().as_secs_f64(), named }
 }
 
-pub fn open_and_scan(path: &Path, opts: &ScanOptions) -> Result<(OpenFile, Scanned)> {
+pub fn open_and_scan(path: &Path, opts: &ScanOptions, names: &Names) -> Result<(OpenFile, Scanned)> {
     let file = open_file(path)?;
-    let scanned = run_scan(&file, opts);
+    let scanned = run_scan(&file, opts, names);
     Ok((file, scanned))
+}
+
+/// Read a name list for [`Session::add_names`].
+pub fn load_names(path: &Path) -> Result<Names> {
+    let names = Names::load(path)?;
+    anyhow::ensure!(!names.is_empty(), "{} has no names in it", path.display());
+    Ok(names)
 }
 
 /// The bytes of a found file, or of one of its tracks as a file of its own.

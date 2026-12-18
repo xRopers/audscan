@@ -45,7 +45,8 @@ Still open:
 - Names: `SoundbanksInfo.xml`/`.json` read automatically (in a scanned folder, or a file's folder and the two above): media source file names, event/bank names, `MediaRefs`. `--names FILE`: any text, every line and word hashed (FNV-1 32-bit of the lowercase name; bank IDs equal the hash of their file names in all 3,484 real banks checked).
 - Shown in `scan --tracks` and the manifest (`wwise_name`, `events` on tracks and loose `<ID>.wem`s).
 - Real checks: Aniimo, all 41,875 `MediaRefs` pairs found from HIRC alone (9 more from music switches); every WEM named in Aniimo (42,063) and BioShock DLCA (77,801), 77,721 of the latter with events once dialogue events were read.
-- Still to do: names in the GUI (column, search), split file names with names (opt-in), music clip lengths and a pack warning when a replaced music source changes length (`Clip` is read, unused), `STID` bank names.
+- GUI: done (tracks show the Wwise name, an Events column, tooltips with ID and every event; the filter matches names and events and narrows the tracks table; Audio > Load Wwise names…; a SoundbanksInfo near the file is read on open).
+- Still to do: split file names with names (opt-in), music clip lengths and a pack warning when a replaced music source changes length (`Clip` is read, unused), `STID` bank names.
 
 ## 5. FSB5 Vorbis → Ogg
 
