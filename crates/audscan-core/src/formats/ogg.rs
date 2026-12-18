@@ -240,6 +240,7 @@ impl AudioFormat for Ogg {
             wwise: false,
             tracks: Vec::new(),
             note,
+            naming: Default::default(),
         })
     }
 }

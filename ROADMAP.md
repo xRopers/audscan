@@ -40,11 +40,12 @@ Still open:
 
 ## 4. Wwise names
 
-**Why.** Tracks are IDs (`4294967297`), so finding the sound to replace is guesswork.
-- Parse `HIRC` enough to link media IDs to Sound objects, and those to Events (and music tracks). Read `STID` for bank names inside PCKs.
-- `--names list.txt`: hash each line with Wwise's FNV-1 32-bit, lowercase, and match it against event, bank and media IDs. Show names in `scan --tracks`, the manifest, split filenames (opt-in, `ID_name.wem`?) and the GUI (search box).
-- Music: report source durations and clip ranges from music tracks. Pack can then warn when a replaced music source is a different length (HIRC may cut it off).
-- Check: a hand-made HIRC fixture; real Aniimo and BioShock banks (count of media reached from an event).
+**Done** (`formats/hirc.rs`, `names.rs`; `scan --names`).
+- HIRC read by bank version (wwiser's layouts, checked on v62 and v154): sounds and music tracks (their media, clips), every node's parent, events, actions, dialogue events (decision-tree leaves). Version 62 streamed media have no offset or size in memory (wwiser says a size). `Links::build` follows play actions and dialogue trees down the hierarchy, across all banks of a folder, keeping every copy of an ID (localized sounds differ per language).
+- Names: `SoundbanksInfo.xml`/`.json` read automatically (in a scanned folder, or a file's folder and the two above): media source file names, event/bank names, `MediaRefs`. `--names FILE`: any text, every line and word hashed (FNV-1 32-bit of the lowercase name; bank IDs equal the hash of their file names in all 3,484 real banks checked).
+- Shown in `scan --tracks` and the manifest (`wwise_name`, `events` on tracks and loose `<ID>.wem`s).
+- Real checks: Aniimo, all 41,875 `MediaRefs` pairs found from HIRC alone (9 more from music switches); every WEM named in Aniimo (42,063) and BioShock DLCA (77,801), 77,721 of the latter with events once dialogue events were read.
+- Still to do: names in the GUI (column, search), split file names with names (opt-in), music clip lengths and a pack warning when a replaced music source changes length (`Clip` is read, unused), `STID` bank names.
 
 ## 5. FSB5 Vorbis → Ogg
 

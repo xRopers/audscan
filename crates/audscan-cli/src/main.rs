@@ -3,9 +3,10 @@ use std::process::ExitCode;
 
 use anyhow::{Result, bail};
 use audscan_core::{
-    AnyManifest, AudioEntry, AudioPlan, Container, ConvertError, ExtractOptions, ExtractedFile, FoundAudio, Manifest, Outcome, PackOptions, Placement,
+    AnyManifest, AudioEntry, AudioPlan, Container, ConvertError, ExtractOptions, ExtractedFile, FoundAudio, Links, Manifest, Names, Outcome, PackOptions, Placement,
     Rejected, ScanOptions, SourceInfo, convert_wem, extract_all, input, load_edits, ogg_opus_to_wem, pack, scan, wav_to_wem,
 };
+use audscan_core::names::{INFO_FILES, bank_hircs};
 use clap::{Args, Parser, Subcommand};
 
 mod folder;
@@ -41,6 +42,11 @@ enum Command {
         /// For a folder: list the audio in each file, not just how much each holds
         #[arg(long)]
         each: bool,
+        /// Wwise names: a SoundbanksInfo.xml/.json, or any text with event or bank names in
+        /// it (one per line, or Wwise's .txt lists). A SoundbanksInfo file in the folder (or
+        /// beside the file) is read without asking. Can be given more than once
+        #[arg(long, value_name = "FILE")]
+        names: Vec<PathBuf>,
         #[command(flatten)]
         filters: ScanArgs,
     },
@@ -175,14 +181,24 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
-        Command::Scan { file, output, show_rejected, tracks, each, filters } => {
+        Command::Scan { file, output, show_rejected, tracks, each, names, filters } => {
+            let extra = load_names(&names)?;
             if file.is_dir() {
                 let show = folder::ScanShow { json: cli.json, each, tracks, show_rejected };
-                return folder::scan_folder(&file, output.as_deref(), &filters, show);
+                return folder::scan_folder(&file, output.as_deref(), &filters, show, extra);
             }
             let data = input::open(&file)?;
             let opts = filters.options();
-            let report = scan(&data, &opts);
+            let mut report = scan(&data, &opts);
+            let mut names = extra;
+            for info in info_files_beside(&file) {
+                names.merge(Names::load(&info)?);
+                if !cli.json {
+                    println!("names from {}", info.display());
+                }
+            }
+            let links = Links::build(&bank_hircs(&data, &report.audio));
+            names.apply(&links, &file, &mut report.audio);
             let manifest = Manifest::new(SourceInfo::describe(&file, &data), opts, &report.audio);
             if let Some(path) = &output {
                 manifest.save(path)?;
@@ -584,13 +600,19 @@ fn print_audio(audio: &[FoundAudio], tracks: bool) {
         if let Some(note) = &i.note {
             println!("{:>12}  note: {note}", "");
         }
+        if !i.naming.is_empty() {
+            println!("{:>12}  {}", "", i.naming.summary(3));
+        }
         if tracks && (i.tracks.len() > 1 || i.tracks.iter().any(|t| t.extension.is_some())) {
             for (n, t) in i.tracks.iter().enumerate() {
                 let seconds = t.samples.filter(|_| t.sample_rate > 0).map(|s| s as f64 / f64::from(t.sample_rate));
-                let name = match &t.language {
+                let mut name = match &t.language {
                     Some(lang) => format!("{} [{lang}]", t.display_name()),
                     None => t.display_name(),
                 };
+                if !t.naming.is_empty() {
+                    name = format!("{name}  {}", t.naming.summary(3));
+                }
                 println!(
                     "{:>12}  {:>10}  {:<6}  {:<18}  {:>2}  {:>6}  {:>10}  {name}",
                     format!("#{n}"),
@@ -607,6 +629,39 @@ fn print_audio(audio: &[FoundAudio], tracks: bool) {
             }
         }
     }
+}
+
+/// Every name list given with `--names`, read into one.
+fn load_names(paths: &[PathBuf]) -> Result<Names> {
+    let mut names = Names::default();
+    for path in paths {
+        let more = Names::load(path)?;
+        if more.is_empty() {
+            bail!("{} has no names in it", path.display());
+        }
+        names.merge(more);
+    }
+    Ok(names)
+}
+
+/// Wwise's `SoundbanksInfo` files in a file's folder, or else the nearest of the two above
+/// it (games keep banks in a folder under it, or one per language).
+fn info_files_beside(file: &Path) -> Vec<PathBuf> {
+    let Ok(full) = file.canonicalize() else { return Vec::new() };
+    // Windows gives `\\?\` paths back; those print badly and the plain form works.
+    let full = PathBuf::from(full.to_string_lossy().trim_start_matches(r"\\?\").to_string());
+    for dir in full.ancestors().skip(1).take(3) {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        let mut found: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_file() && p.file_name().is_some_and(|n| INFO_FILES.contains(&n.to_string_lossy().to_lowercase().as_str())))
+            .collect();
+        if !found.is_empty() {
+            found.sort();
+            return found;
+        }
+    }
+    Vec::new()
 }
 
 fn print_rejected(rejected: &[Rejected]) {

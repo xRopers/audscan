@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result, io_err};
 use crate::format::Container;
+use crate::formats::hirc::Hirc;
 use crate::input;
+use crate::names::{INFO_FILES, Links, Names, bank_hircs};
 use crate::pack::{AudioEdit, Edits};
 use crate::manifest::{Manifest, SourceInfo};
 use crate::scan::{FoundAudio, Rejected, ScanOptions, scan};
@@ -86,9 +88,34 @@ pub struct DirScan {
     /// Files that couldn't be read.
     pub errors: Vec<(PathBuf, Error)>,
     pub bytes: u64,
+    /// The object hierarchies of every bank found, for [`Links`].
+    pub hircs: Vec<Hirc>,
+    /// Names from Wwise's `SoundbanksInfo` files found in the folder (and any added by
+    /// [`DirScan::add_names`]).
+    pub names: Names,
+    /// The `SoundbanksInfo` files read.
+    pub info_files: Vec<PathBuf>,
 }
 
 impl DirScan {
+    /// Name the Wwise sounds found from `extra` too (a name list from the user).
+    pub fn add_names(&mut self, extra: Names) {
+        self.names.merge(extra);
+        self.apply_names();
+    }
+
+    /// Fill in each file's Wwise names and events (see [`crate::names`]), across the folder.
+    fn apply_names(&mut self) {
+        let links = Links::build(&self.hircs);
+        if links.is_empty() && self.names.is_empty() {
+            return;
+        }
+        for f in &mut self.files {
+            self.names.apply(&links, &f.path, &mut f.audio);
+            f.manifest = Manifest::new(f.manifest.source.clone(), f.manifest.scan_options.clone(), &f.audio);
+        }
+    }
+
     /// The directory manifest: the files with audio.
     pub fn manifest(&self, root: &Path, scan_options: ScanOptions) -> DirManifest {
         DirManifest {
@@ -148,26 +175,34 @@ pub fn scan_dir(root: &Path, opts: &ScanOptions, skip: &[PathBuf]) -> Result<Dir
             let full = root.join(&relative);
             let result = input::open(&full).map(|data| {
                 let report = scan(&data, opts);
+                let hircs = bank_hircs(&data, &report.audio);
+                let lower = relative.file_name().map(|n| n.to_string_lossy().to_lowercase());
+                let info = lower.filter(|n| INFO_FILES.contains(&n.as_str())).map(|_| Names::parse(&String::from_utf8_lossy(&data)));
                 let source = SourceInfo::describe(Path::new(&relative_name(&relative)), &data);
                 let manifest = Manifest::new(source, opts.clone(), &report.audio);
-                (FileScan { path: relative.clone(), manifest, audio: report.audio, rejected: report.rejected }, data.len() as u64)
+                (FileScan { path: relative.clone(), manifest, audio: report.audio, rejected: report.rejected }, data.len() as u64, hircs, info)
             });
             (relative, result)
         })
         .collect();
-    let mut out = DirScan { files: Vec::new(), errors: Vec::new(), bytes: 0 };
+    let mut out = DirScan { files: Vec::new(), errors: Vec::new(), bytes: 0, hircs: Vec::new(), names: Names::default(), info_files: Vec::new() };
     for (relative, result) in results {
         match result {
-            Ok((file, bytes)) => {
+            Ok((file, bytes, hircs, info)) => {
                 out.bytes += bytes;
+                out.hircs.extend(hircs);
+                if let Some(names) = info {
+                    out.names.merge(names);
+                    out.info_files.push(file.path.clone());
+                }
                 out.files.push(file);
             }
             Err(e) => out.errors.push((relative, e)),
         }
     }
+    out.apply_names();
     Ok(out)
 }
-
 
 /// Where a file holds a streamed Wwise sound: the whole file (a loose `<ID>.wem`, as Wwise
 /// writes streamed media), a WEM in a package, or prefetch media in a bank (its start).

@@ -193,6 +193,7 @@ fn read(data: &[u8]) -> Result<(AudioInfo, Layout), Reject> {
         wwise: false,
         tracks,
         note,
+        naming: Default::default(),
     };
     Ok((info, Layout { flags, entries, modes }))
 }

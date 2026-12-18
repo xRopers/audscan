@@ -3,6 +3,7 @@
 pub mod bnk;
 pub mod fsb4;
 pub mod fsb5;
+pub mod hirc;
 pub mod ogg;
 pub mod pck;
 pub mod riff;

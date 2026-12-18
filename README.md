@@ -47,6 +47,7 @@ cargo build --release
 ```bash
 audscan scan game.pak -o manifest.json      # list audio, write a manifest
 audscan scan game.pak --tracks              # also list what's inside each bank and package
+audscan scan game.bnk --tracks --names events.txt   # name Wwise events from a list (see Wwise names)
 audscan extract game.pak -m manifest.json -d audio/
 audscan extract game.pak -d audio/ --split  # also each sound inside a bank or package
 audscan extract game.pak -d audio/ --formats wem   # scan and extract in one go, WEMs only
@@ -156,6 +157,21 @@ A game is usually many archives. Give `scan`, `extract` or `pack` a folder and t
 - `pack Game/ -d audio/ -o mod/` packs each file that has a folder of edits and writes only the ones that change, at the same paths under `mod/`, ready to copy over the game's files. Nothing is written unless every file packs and verifies. The output folder can't be inside the input.
 
 A streamed Wwise sound has two halves: the whole sound (in a `.pck`, or a loose `<ID>.wem`) and its first part, kept as prefetch media in one or more banks. When `pack` is given a folder, editing either half is enough: the same new sound goes to every other copy of that ID in the folder, and the banks' prefetch is cut from it. Each copy it adds is listed as `linked`. Localized sounds share their ID across languages, so a copy is only linked within the same language: a package names each file's language, and a bank's comes from a folder named after one (`English(US)/`). In BioShock Infinite's first DLC, one English voice line edited in its package reached the prefetch media in the 4 English banks holding it, and none of the other 5 languages.
+
+## Wwise names
+
+Wwise banks and packages know their sounds only by number. `scan` gives each one a name where it can:
+
+- **Events, from the banks themselves.** audscan reads each bank's object hierarchy (`HIRC`) and follows every event (and dialogue event) to the sounds and music tracks it can play, across all the banks of a folder. Every media ID gets the events that play it.
+- **Names, from Wwise's own lists.** Games often ship `SoundbanksInfo.xml` (or `.json`) beside their banks. It names every event, bank and media file, so each sound also gets the name of the WAV it was made from. `scan` reads one found in the folder, or in a file's folder or the two above it. Other lists can be given with `--names FILE`: any text with event or bank names in it (one per line, or Wwise's `.txt` lists). Wwise's ID for a name is a hash of it, so a name is matched wherever its ID turns up.
+
+```
+audscan scan Windows/AFK_3DAY_10201.bnk --tracks
+names from .../GeneratedSoundBanks/Windows/SoundbanksInfo.xml
+          #0  ...  426191996  SFX_Behav_Parmon_10201_Doubt_Start.wav  events: SFX_Behav_Parmon_10201_Doubt_Start
+```
+
+Names and events are in the manifest too (`wwise_name`, `events` on each track, or on a loose `<ID>.wem`). Checked on Aniimo (Wwise 2023, 3,294 banks) and BioShock Infinite's first DLC (Wwise 2013, 190 banks and 7 packages): every WEM is named (42,063 and 77,801), and all 41,875 media → event pairs that Aniimo's `SoundbanksInfo.xml` lists are found from the banks alone. Without a `SoundbanksInfo` file, events still show, by number (`#1932672277`) unless a name list has them.
 
 ## Formats
 

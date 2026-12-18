@@ -109,6 +109,10 @@ pub struct Track {
     /// Like the one on [`AudioInfo`]: a Wwise bank's prefetch media say so here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Wwise: its name in the project and the events that play it, when known (see
+    /// [`crate::names`]).
+    #[serde(flatten)]
+    pub naming: crate::names::Naming,
 }
 
 impl Track {
@@ -173,6 +177,8 @@ pub struct AudioInfo {
     /// Something worth knowing that didn't stop it being found, like an Ogg stream with
     /// no end-of-stream page.
     pub note: Option<String>,
+    /// A loose Wwise WEM's name and the events that play it, when known (see [`crate::names`]).
+    pub naming: crate::names::Naming,
 }
 
 impl AudioInfo {

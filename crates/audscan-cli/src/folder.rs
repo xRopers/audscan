@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use audscan_core::{
-    AnyManifest, AudioEdit, DirManifest, Edits, ExtractOptions, Manifest, PackOptions, PackResult, SourceInfo, extract_all, input,
+    AnyManifest, AudioEdit, DirManifest, Edits, ExtractOptions, Manifest, Names, PackOptions, PackResult, SourceInfo, extract_all, input,
     link_streamed, list_files, load_edits, pack, relative_name, scan, scan_dir, stream_places, under,
 };
 
@@ -19,9 +19,17 @@ pub struct ScanShow {
     pub show_rejected: bool,
 }
 
-pub fn scan_folder(root: &Path, output: Option<&Path>, filters: &ScanArgs, show: ScanShow) -> Result<()> {
+pub fn scan_folder(root: &Path, output: Option<&Path>, filters: &ScanArgs, show: ScanShow, names: Names) -> Result<()> {
     let opts = filters.options();
-    let found = scan_dir(root, &opts, &[])?;
+    let mut found = scan_dir(root, &opts, &[])?;
+    if !names.is_empty() {
+        found.add_names(names);
+    }
+    if !show.json {
+        for info in &found.info_files {
+            println!("names from {}", relative_name(info));
+        }
+    }
     let manifest = found.manifest(root, opts);
     if let Some(path) = output {
         manifest.save(path)?;

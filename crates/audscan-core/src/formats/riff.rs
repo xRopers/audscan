@@ -190,6 +190,7 @@ fn parse_wave(data: &[u8], prefix: bool) -> Result<AudioInfo, Reject> {
         wwise,
         tracks: Vec::new(),
         note,
+        naming: Default::default(),
     })
 }
 

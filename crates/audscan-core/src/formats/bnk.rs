@@ -77,6 +77,7 @@ pub(crate) fn info_from_tracks(size: u64, codec: String, big_endian: bool, track
         wwise: true,
         tracks,
         note: None,
+        naming: Default::default(),
     }
 }
 
@@ -145,6 +146,19 @@ fn walk(data: &[u8]) -> Result<Sections, Reject> {
         pos = end;
     }
     Ok(Sections { big_endian, list, end: pos })
+}
+
+/// A bank's header facts and its HIRC section, for [`crate::formats::hirc`]: version, bank
+/// ID, byte order and the HIRC body (if any).
+pub(crate) fn header_and_hirc(data: &[u8]) -> Option<(u32, u32, bool, Option<&[u8]>)> {
+    let sections = walk(data).ok()?;
+    let be = sections.big_endian;
+    let bkhd = sections.body(b"BKHD")?;
+    if bkhd.len() < 8 {
+        return None;
+    }
+    let (version, id) = (u32_at(data, bkhd.start, be), u32_at(data, bkhd.start + 4, be));
+    Some((version, id, be, sections.body(b"HIRC").map(|r| &data[r])))
 }
 
 /// One DIDX entry with media: its WEM ID, where its bytes are in the bank, and where the
