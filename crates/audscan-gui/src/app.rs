@@ -52,6 +52,8 @@ pub struct App {
     show_log: bool,
     pub show_rejected: bool,
     pub show_pack: bool,
+    /// Split Wwise tracks get their Wwise names after their IDs (`{id}_{name}.wem`).
+    pub name_split_files: bool,
     /// Play the original of an edited sound instead of its replacement.
     pub show_original: bool,
     /// An action waiting for the user to agree to discard unpacked edits.
@@ -77,6 +79,7 @@ impl App {
             show_log: false,
             show_rejected: false,
             show_pack: false,
+            name_split_files: false,
             show_original: false,
             confirm: None,
             allow_close: false,
@@ -325,8 +328,9 @@ impl App {
     pub fn extract_to(&mut self, dir: PathBuf, only: Option<u32>, split: bool, convert: bool) {
         let (Some(data), Some(scanned)) = (self.data(), &self.session.scanned) else { return };
         let manifest = scanned.manifest.clone();
+        let named = self.name_split_files;
         self.jobs.start("Extracting", move || {
-            let result = session::extract(&data, &manifest, only, &dir, split, convert);
+            let result = session::extract(&data, &manifest, only, &dir, split, convert, named);
             finish("Extract", result, move |s, r| {
                 let mut text = format!("extracted {} file(s) to {}", r.files, dir.display());
                 if split {
@@ -489,6 +493,9 @@ impl App {
                 ui.close();
                 self.extract_with_dialog(None, true, true);
             }
+            ui.checkbox(&mut self.name_split_files, "Name split files after Wwise names").on_hover_text(
+                "Split Wwise sounds are written as <ID>_<name>.wem when their names are known, not just <ID>.wem. Import edits finds either",
+            );
             ui.separator();
             match self.selected {
                 Some(sel) => {
@@ -896,7 +903,7 @@ impl App {
                             ui.label(i.to_string());
                         });
                         row.col(|ui| {
-                            let shown = t.naming.wwise_name.as_deref().map(wwise_stem).unwrap_or_else(|| t.display_name());
+                            let shown = track_name(t);
                             let name = match &t.language {
                                 Some(lang) if lang != "sfx" => format!("{shown} [{lang}]"),
                                 _ => shown,
@@ -1198,17 +1205,9 @@ impl eframe::App for App {
     }
 }
 
-/// A Wwise source file name without its extension: `Footstep_01.wav` → `Footstep_01`.
-fn wwise_stem(name: &str) -> String {
-    match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() && ext.len() <= 4 => stem.to_string(),
-        _ => name.to_string(),
-    }
-}
-
 /// A track's name as the tables show it: its Wwise name if known.
 fn track_name(t: &Track) -> String {
-    t.naming.wwise_name.as_deref().map(wwise_stem).unwrap_or_else(|| t.display_name())
+    t.naming.short_name().map_or_else(|| t.display_name(), String::from)
 }
 
 fn naming_matches(n: &Naming, needle: &str) -> bool {
@@ -1245,8 +1244,8 @@ fn track_hover(t: &Track) -> String {
 /// What the Contents column shows: a single track's name, or how many tracks and the first
 /// few names.
 pub fn contents(a: &AudioEntry) -> String {
-    if let Some(w) = &a.naming.wwise_name {
-        return wwise_stem(w);
+    if let Some(name) = a.naming.short_name() {
+        return name.to_string();
     }
     match a.tracks.as_slice() {
         [] => String::new(),

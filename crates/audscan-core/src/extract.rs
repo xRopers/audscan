@@ -24,11 +24,14 @@ pub struct ExtractOptions {
     /// Also convert every WEM written (extracted or split out) to Ogg or WAV next to it,
     /// with [`convert_wem`]. A WEM that can't be converted is noted, not an error.
     pub convert: bool,
+    /// Split Wwise tracks with a known name get it after their ID, `{id}_{name}.wem`
+    /// ([`Track::named_split_filename`](crate::Track::named_split_filename)).
+    pub named: bool,
 }
 
 impl Default for ExtractOptions {
     fn default() -> Self {
-        Self { verify_source: true, split: false, convert: false }
+        Self { verify_source: true, split: false, convert: false, named: false }
     }
 }
 
@@ -91,7 +94,7 @@ pub fn extract_all(data: &[u8], manifest: &Manifest, out_dir: &Path, opts: &Extr
     let splits: Vec<Vec<(String, usize)>> = manifest
         .audio
         .iter()
-        .map(|a| if opts.split { split_files(a) } else { Ok(Vec::new()) })
+        .map(|a| if opts.split { split_files_named(a, opts.named) } else { Ok(Vec::new()) })
         .collect::<Result<_>>()?;
     let slices = manifest.audio.iter().map(|a| audio_bytes(data, a)).collect::<Result<Vec<_>>>()?;
     fs::create_dir_all(out_dir).map_err(io_err(out_dir))?;
@@ -157,11 +160,18 @@ pub fn track_bytes<'a>(entry: &AudioEntry, bytes: &'a [u8], index: usize) -> Res
 /// bank. Tracks that would get the same name (ignoring case, as Windows does) get their
 /// index added.
 pub fn split_files(entry: &AudioEntry) -> Result<Vec<(String, usize)>> {
+    split_files_named(entry, false)
+}
+
+/// [`split_files`], with Wwise tracks named after their Wwise names when `named` (see
+/// [`ExtractOptions::named`]).
+pub fn split_files_named(entry: &AudioEntry, named: bool) -> Result<Vec<(String, usize)>> {
     let fail = |reason: String| Error::Audio { id: entry.id, offset: entry.offset, reason };
     let mut files = Vec::new();
     let mut used = HashSet::new();
     for (index, track) in entry.tracks.iter().enumerate() {
-        let Some(mut name) = track.split_filename(index) else { continue };
+        let name = if named { track.named_split_filename(index) } else { track.split_filename(index) };
+        let Some(mut name) = name else { continue };
         if !used.insert(name.to_lowercase()) {
             let (stem, ext) = name.rsplit_once('.').unwrap_or((&name, ""));
             name = format!("{stem}_{index}.{ext}");

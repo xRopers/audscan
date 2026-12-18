@@ -74,6 +74,15 @@ enum Command {
         /// opens: Ogg for Vorbis and Opus, WAV for PCM and IMA ADPCM
         #[arg(long)]
         convert: bool,
+        /// With --split: name split Wwise sounds <ID>_<name>.wem (and banks <ID>_<name>.bnk)
+        /// when their Wwise names are known: from a SoundbanksInfo file near the input, from
+        /// --names, or from the manifest (scan it with --names). pack finds edits under
+        /// either name
+        #[arg(long, requires = "split")]
+        named: bool,
+        /// Name lists for --named, as for scan (not with --manifest: give them to scan)
+        #[arg(long, value_name = "FILE", requires = "named")]
+        names: Vec<PathBuf>,
         /// Filters for the fresh scan (ignored with --manifest)
         #[command(flatten)]
         filters: ScanArgs,
@@ -343,9 +352,9 @@ fn run(cli: Cli) -> Result<()> {
                 return folder::pack_folder(&file, args, &filters);
             }
             let data = input::open(&file)?;
-            let manifest = load_or_scan(&file, &data, manifest.as_deref(), &filters)?;
+            let manifest = load_or_scan(&file, &data, manifest.as_deref(), &filters, None)?;
             let found = load_edits(&data, &manifest, &dir)?;
-            let result = pack(&data, &manifest, &found.edits, &PackOptions { verify_source: !force })?;
+            let result = pack(&data, &manifest, &found.edits, &PackOptions { verify_source: !force, ..PackOptions::default() })?;
             let output = output.unwrap_or_else(|| default_output(&file));
             let write = !dry_run && result.changed() > 0;
             if write {
@@ -388,15 +397,22 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
         }
-        Command::Extract { file, manifest, dir, force, split, convert, filters } => {
-            let opts = ExtractOptions { verify_source: !force, split, convert };
+        Command::Extract { file, manifest, dir, force, split, convert, named, names, filters } => {
+            let opts = ExtractOptions { verify_source: !force, split, convert, named };
+            if !names.is_empty() && manifest.is_some() {
+                bail!("--names can't be used with --manifest: give the names to `audscan scan`, whose manifest keeps them");
+            }
+            let names = named.then(|| load_names(&names)).transpose()?;
             if file.is_dir() {
-                return folder::extract_folder(&file, manifest.as_deref(), &dir, &opts, &filters, cli.json);
+                return folder::extract_folder(&file, manifest.as_deref(), &dir, &opts, &filters, names, cli.json);
             }
             let data = input::open(&file)?;
-            let manifest = load_or_scan(&file, &data, manifest.as_deref(), &filters)?;
+            let manifest = load_or_scan(&file, &data, manifest.as_deref(), &filters, names)?;
             if manifest.audio.is_empty() {
                 bail!("no audio to extract");
+            }
+            if named && !cli.json {
+                print_naming_hint(std::slice::from_ref(&manifest));
             }
             let files = extract_all(&data, &manifest, &dir, &opts)?;
             if cli.json {
@@ -420,8 +436,19 @@ fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
-/// The manifest at `path`, or one from scanning `data` now.
-fn load_or_scan(file: &Path, data: &[u8], path: Option<&Path>, filters: &ScanArgs) -> Result<Manifest> {
+/// For `extract --named`: say so when no split track has a Wwise name.
+fn print_naming_hint(manifests: &[Manifest]) {
+    let named = manifests.iter().flat_map(|m| &m.audio).flat_map(|a| &a.tracks).filter(|t| t.naming.wwise_name.is_some()).count();
+    if named == 0 {
+        println!("no Wwise names known, so split files keep their IDs (a SoundbanksInfo file near the input, or --names, gives names)");
+    } else {
+        println!("{named} track(s) have Wwise names for their split files");
+    }
+}
+
+/// The manifest at `path`, or one from scanning `data` now (named with `names` and the
+/// file's own banks, when given: see [`name_file`]).
+fn load_or_scan(file: &Path, data: &[u8], path: Option<&Path>, filters: &ScanArgs, names: Option<Names>) -> Result<Manifest> {
     Ok(match path {
         Some(path) => match AnyManifest::load(path)? {
             AnyManifest::File(m) => m,
@@ -429,7 +456,12 @@ fn load_or_scan(file: &Path, data: &[u8], path: Option<&Path>, filters: &ScanArg
         },
         None => {
             let opts = filters.options();
-            let found = scan(data, &opts).audio;
+            let mut found = scan(data, &opts).audio;
+            if let Some(names) = names {
+                for info in name_file(file, data, &mut found, names)? {
+                    println!("names from {}", info.display());
+                }
+            }
             Manifest::new(SourceInfo::describe(file, data), opts, &found)
         }
     })

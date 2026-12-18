@@ -38,6 +38,18 @@ impl Naming {
         self.wwise_name.is_none() && self.events.is_empty()
     }
 
+    /// The Wwise name as a short name: its last path part, without an audio file's
+    /// extension (`Footstep_Gravel_01.wav` -> `Footstep_Gravel_01`). `None` if unnamed.
+    pub fn short_name(&self) -> Option<&str> {
+        let name = self.wwise_name.as_deref()?;
+        let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
+        let stem = match name.rsplit_once('.') {
+            Some((stem, ext)) if !stem.is_empty() && AUDIO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()) => stem,
+            _ => name,
+        };
+        Some(stem).filter(|s| !s.trim().is_empty())
+    }
+
     /// `name  events: a, b (+3 more)`, for listings; empty if nothing is known.
     pub fn summary(&self, most: usize) -> String {
         let mut parts = Vec::new();
@@ -53,6 +65,9 @@ impl Naming {
         parts.join("  ")
     }
 }
+
+/// Extensions [`Naming::short_name`] drops.
+const AUDIO_EXTENSIONS: [&str; 10] = ["wav", "wem", "bnk", "ogg", "opus", "mp3", "flac", "aif", "aiff", "aifc"];
 
 /// An event that plays a sound: its ID and, if a name list has it, its name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -391,20 +406,33 @@ fn media_under(
 pub fn bank_hircs(data: &[u8], audio: &[FoundAudio]) -> Vec<Hirc> {
     let mut out = Vec::new();
     for a in audio {
-        let Some(bytes) = usize::try_from(a.offset).ok().and_then(|o| data.get(o..o + a.info.size as usize)) else { continue };
-        match a.container {
-            Container::Bnk => out.extend(hirc::read(bytes)),
-            Container::Pck => {
-                for t in a.info.tracks.iter().filter(|t| t.extension.as_deref() == Some("bnk")) {
-                    if let Some(b) = bytes.get(t.offset as usize..(t.offset + t.size) as usize) {
-                        out.extend(hirc::read(b));
-                    }
-                }
-            }
-            _ => {}
-        }
+        read_hircs(data, a.container, a.offset, a.info.size, &a.info.tracks, &mut out);
     }
     out
+}
+
+/// [`bank_hircs`] for a manifest's entries.
+pub fn entry_hircs(data: &[u8], audio: &[AudioEntry]) -> Vec<Hirc> {
+    let mut out = Vec::new();
+    for a in audio {
+        read_hircs(data, a.format, a.offset, a.size, &a.tracks, &mut out);
+    }
+    out
+}
+
+fn read_hircs(data: &[u8], container: Container, offset: u64, size: u64, tracks: &[Track], out: &mut Vec<Hirc>) {
+    let Some(bytes) = usize::try_from(offset).ok().and_then(|o| data.get(o..o.checked_add(usize::try_from(size).ok()?)?)) else { return };
+    match container {
+        Container::Bnk => out.extend(hirc::read(bytes)),
+        Container::Pck => {
+            for t in tracks.iter().filter(|t| t.extension.as_deref() == Some("bnk")) {
+                if let Some(b) = bytes.get(t.offset as usize..(t.offset + t.size) as usize) {
+                    out.extend(hirc::read(b));
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 impl Names {

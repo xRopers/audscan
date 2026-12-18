@@ -349,7 +349,7 @@ fn whole_files_are_replaced_and_padded_to_fit() {
     changed[0] ^= 1;
     let err = pack(&changed, &m, &one(w.id, AudioEdit::File(short.clone())), &PackOptions::default()).unwrap_err();
     assert!(matches!(err, Error::SourceMismatch(_)));
-    assert!(pack(&changed, &m, &one(w.id, AudioEdit::File(short)), &PackOptions { verify_source: false }).is_ok());
+    assert!(pack(&changed, &m, &one(w.id, AudioEdit::File(short)), &PackOptions { verify_source: false, ..PackOptions::default() }).is_ok());
 }
 
 #[test]
@@ -478,4 +478,112 @@ fn ogg_opus_is_made_a_wwise_opus_wem_where_a_wem_goes() {
     std::fs::write(folder.join("201.ogg"), &ogg[..ogg.len() - 1]).unwrap();
     let err = load_edits(&bank, &m, dir.path()).unwrap_err();
     assert!(err.to_string().contains("201.opus and 201.ogg were edited; keep one"), "{err}");
+}
+
+#[test]
+fn named_split_files_are_written_and_their_edits_found() {
+    let mut rng = Rng::new(21);
+    let data = bank(&mut rng);
+    let mut m = manifest_of(&data);
+    let b = m.audio.iter_mut().find(|a| a.format == Container::Bnk).unwrap();
+    b.tracks[0].naming.wwise_name = Some("Music\\Theme: Main.wav".to_string());
+    let b = b.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let opts = ExtractOptions { split: true, named: true, convert: true, ..ExtractOptions::default() };
+    extract_all(&data, &m, dir.path(), &opts).unwrap();
+    let folder = dir.path().join(b.file.trim_end_matches(".bnk"));
+    assert!(folder.join("102.wem").is_file(), "unnamed tracks keep their IDs");
+    let named = folder.join("101_Theme_ Main.wem");
+    assert!(named.is_file());
+    assert!(named.with_extension("wav").is_file(), "converted beside it");
+
+    let found = load_edits(&data, &m, dir.path()).unwrap();
+    assert!(found.edits.is_empty());
+    assert_eq!(found.unchanged, 1 + 3 + 2, "the bank, its WEMs and the PCM ones' WAVs");
+
+    // An edit under the named file is found without names in the manifest.
+    let new_wem = fx::pcm_wem(1, 48000, 700, &mut rng);
+    std::fs::write(&named, &new_wem).unwrap();
+    let plain = manifest_of(&data);
+    let found = load_edits(&data, &plain, dir.path()).unwrap();
+    assert_eq!(found.edits[&b.id], tracks(&[(0, new_wem.clone())]));
+    assert_eq!(found.sources[&(b.id, Some(0))], named);
+
+    // Under both names is ambiguous.
+    std::fs::write(folder.join("101.wem"), &new_wem).unwrap();
+    let err = load_edits(&data, &plain, dir.path()).unwrap_err().to_string();
+    assert!(err.contains("101.wem and 101_Theme_ Main.wem were edited; keep one"), "{err}");
+
+    // A WAV beside the named WEM is an edit of it too.
+    std::fs::remove_file(folder.join("101.wem")).unwrap();
+    std::fs::write(&named, &split(&data, &b)[0]).unwrap();
+    let wav = fx::pcm_wav(1, 48000, 16, 500, &mut rng);
+    std::fs::write(named.with_extension("wav"), &wav).unwrap();
+    let found = load_edits(&data, &plain, dir.path()).unwrap();
+    assert_eq!(found.edits[&b.id], tracks(&[(0, wav)]));
+    assert_eq!(found.sources[&(b.id, Some(0))], named.with_extension("wav"));
+}
+
+/// A HIRC section (bank version 0x88) holding one music track whose clip plays `source`,
+/// made for `ms` milliseconds, with a 10 ms end trim.
+fn music_hirc(track: u32, source: u32, ms: f64) -> Vec<u8> {
+    let mut body = track.to_le_bytes().to_vec();
+    body.push(0); // flags
+    body.extend(0u32.to_le_bytes()); // sources
+    body.extend(1u32.to_le_bytes()); // clips
+    body.extend(0u32.to_le_bytes()); // track index
+    body.extend(source.to_le_bytes());
+    body.extend(0u32.to_le_bytes()); // event
+    for v in [0.0, 0.0, -10.0, ms] {
+        body.extend(f64::to_le_bytes(v));
+    }
+    body.extend(1u32.to_le_bytes()); // sub-tracks
+    body.extend(0u32.to_le_bytes()); // clip automation
+    body.extend([0, 0, 0]); // node: no effects, no attachment
+    body.extend([0u8; 8]); // bus, parent
+    let mut hirc = 1u32.to_le_bytes().to_vec();
+    hirc.push(audscan_core::formats::hirc::kind::MUSIC_TRACK);
+    hirc.extend((body.len() as u32).to_le_bytes());
+    hirc.extend(body);
+    let mut out = b"HIRC".to_vec();
+    out.extend((hirc.len() as u32).to_le_bytes());
+    out.extend(hirc);
+    out
+}
+
+#[test]
+fn music_of_another_length_is_warned_about() {
+    let mut rng = Rng::new(22);
+    let media = vec![(101, fx::pcm_wem(1, 48000, 4800, &mut rng)), (102, fx::pcm_wem(1, 48000, 300, &mut rng))];
+    let (mut data, _) = fx::bnk(false, 0x88, &media, &mut rng);
+    let at = data.windows(4).rposition(|w| w == b"HIRC").unwrap();
+    data.truncate(at);
+    data.extend(music_hirc(500, 101, 100.0));
+    let m = manifest_of(&data);
+    let b = find(&m, Container::Bnk).clone();
+    let music = |r: &PackResult| r.audio[0].notes.iter().filter(|n| n.contains("is music")).cloned().collect::<Vec<_>>();
+
+    let same = fx::pcm_wem(1, 48000, 4800, &mut rng);
+    let (_, r) = packed(&data, &m, one(b.id, tracks(&[(0, same)])));
+    assert!(music(&r).is_empty(), "{:?}", r.audio[0].notes);
+
+    let longer = fx::pcm_wem(1, 48000, 9600, &mut rng);
+    let (_, r) = packed(&data, &m, one(b.id, tracks(&[(0, longer)])));
+    let notes = music(&r);
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].starts_with("media 101 is music: track(s) 500 play it in a clip made for 100 ms (90 ms of it heard); the new sound is 200 ms."), "{}", notes[0]);
+    assert!(notes[0].contains("cut off"));
+
+    // Media 102 is music only in another bank, given in the options.
+    let mut other = b"BKHD".to_vec();
+    other.extend(16u32.to_le_bytes());
+    other.extend(0x88u32.to_le_bytes());
+    other.extend([0; 12]);
+    other.extend(music_hirc(600, 102, 50.0));
+    let banks = std::sync::Arc::new(vec![audscan_core::formats::hirc::read(&other).unwrap()]);
+    let shorter = fx::pcm_wem(1, 48000, 240, &mut rng);
+    let edits = one(b.id, tracks(&[(1, shorter)]));
+    let r = pack(&data, &m, &edits, &PackOptions { banks, ..PackOptions::default() }).unwrap();
+    let notes = music(&r);
+    assert!(notes[0].starts_with("media 102 is music: track(s) 600") && notes[0].contains("silence"), "{notes:?}");
 }

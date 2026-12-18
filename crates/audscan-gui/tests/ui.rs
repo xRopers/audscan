@@ -303,4 +303,20 @@ fn wwise_names_beside_the_file_name_its_tracks_and_the_filter_finds_them() {
     h.get_by_label("Footstep_Gravel_01");
     // In the tracks table and the player pane.
     assert!(h.query_all_by_label_contains("Play_Footstep_Gravel").count() >= 2);
+
+    // Split files named after it; an edit there is imported.
+    let out_dir = input.path.with_file_name("named");
+    h.state_mut().name_split_files = true;
+    h.state_mut().extract_to(out_dir.clone(), None, true, false);
+    settle(&mut h);
+    let entry = h.state().session.audio().iter().find(|a| a.id == id).unwrap().clone();
+    let name = entry.tracks[t].named_split_filename(t).unwrap();
+    assert!(name.ends_with(&format!("{media}_Footstep_Gravel_01.wem")), "{name}");
+    let path = out_dir.join(entry.file.trim_end_matches(".bnk")).join(&name);
+    let mut rng = audscan_fixtures::Rng::new(8);
+    let track = &entry.tracks[t];
+    std::fs::write(&path, audscan_fixtures::pcm_wem(track.channels.max(1), track.sample_rate.max(8000), 30, &mut rng)).unwrap();
+    h.state_mut().import_edits_from(out_dir);
+    settle(&mut h);
+    assert_eq!(h.state().session.edit_path(Selection { id, track: Some(t) }), Some(&path));
 }

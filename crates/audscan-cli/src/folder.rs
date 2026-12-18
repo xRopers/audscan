@@ -2,14 +2,18 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use audscan_core::{
-    AnyManifest, AudioEdit, DirManifest, Edits, ExtractOptions, Manifest, Names, PackOptions, PackResult, SourceInfo, extract_all, input,
+    AnyManifest, AudioEdit, Container, DirManifest, Edits, ExtractOptions, Manifest, Names, PackOptions, PackResult, ScanOptions, SourceInfo, extract_all, input,
     link_streamed, list_files, load_edits, pack, relative_name, scan, scan_dir, stream_places, under,
 };
 
-use super::{ExtractJson, PackJson, ScanArgs, print_audio, print_conversions, print_json, print_plan, print_rejected};
+use audscan_core::formats::hirc::Hirc;
+use audscan_core::names::bank_hircs;
+
+use super::{ExtractJson, PackJson, ScanArgs, print_audio, print_conversions, print_json, print_naming_hint, print_plan, print_rejected};
 
 /// What to show for a folder scan.
 pub struct ScanShow {
@@ -81,7 +85,8 @@ fn summary(m: &Manifest) -> String {
 }
 
 /// The manifest from `-m` for a folder, or a fresh scan of it.
-fn folder_manifest(root: &Path, path: Option<&Path>, filters: &ScanArgs, skip: &[PathBuf]) -> Result<DirManifest> {
+/// A folder's manifest: from `path`, or scanning it now (adding `names`, if any).
+fn folder_manifest(root: &Path, path: Option<&Path>, filters: &ScanArgs, skip: &[PathBuf], names: Option<Names>) -> Result<DirManifest> {
     match path {
         Some(path) => match AnyManifest::load(path)? {
             AnyManifest::Dir(m) => Ok(m),
@@ -89,9 +94,12 @@ fn folder_manifest(root: &Path, path: Option<&Path>, filters: &ScanArgs, skip: &
         },
         None => {
             let opts = filters.options();
-            let found = scan_dir(root, &opts, skip)?;
+            let mut found = scan_dir(root, &opts, skip)?;
             for (path, e) in &found.errors {
                 eprintln!("warning: {} not scanned: {e}", relative_name(path));
+            }
+            if let Some(names) = names.filter(|n| !n.is_empty()) {
+                found.add_names(names);
             }
             Ok(found.manifest(root, opts))
         }
@@ -106,10 +114,21 @@ fn place(base: &Path, m: &Manifest) -> Result<PathBuf> {
     }
 }
 
-pub fn extract_folder(root: &Path, manifest: Option<&Path>, dir: &Path, opts: &ExtractOptions, filters: &ScanArgs, json: bool) -> Result<()> {
-    let manifest = folder_manifest(root, manifest, filters, &[dir.to_path_buf()])?;
+pub fn extract_folder(
+    root: &Path,
+    manifest: Option<&Path>,
+    dir: &Path,
+    opts: &ExtractOptions,
+    filters: &ScanArgs,
+    names: Option<Names>,
+    json: bool,
+) -> Result<()> {
+    let manifest = folder_manifest(root, manifest, filters, &[dir.to_path_buf()], names)?;
     if manifest.files.is_empty() {
         bail!("no audio to extract");
+    }
+    if opts.named && !json {
+        print_naming_hint(&manifest.files);
     }
     let (mut rows, mut failed) = (Vec::new(), 0);
     let (mut audio, mut split, mut converted, mut not_converted) = (0, 0, 0, Vec::new());
@@ -156,6 +175,20 @@ pub fn extract_folder(root: &Path, manifest: Option<&Path>, dir: &Path, opts: &E
     Ok(())
 }
 
+/// The object hierarchies of every `.bnk` and `.pck` file under `root`.
+fn loose_bank_hircs(root: &Path, skip: &[PathBuf]) -> Result<Vec<Hirc>> {
+    let opts = ScanOptions { formats: vec![Container::Bnk, Container::Pck] };
+    let mut hircs = Vec::new();
+    for relative in list_files(root, skip)? {
+        let ext = relative.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
+        if matches!(ext.as_deref(), Some("bnk" | "pck")) {
+            let data = input::open(&root.join(&relative))?;
+            hircs.extend(bank_hircs(&data, &scan(&data, &opts).audio));
+        }
+    }
+    Ok(hircs)
+}
+
 pub struct PackArgs<'a> {
     pub manifest: Option<&'a Path>,
     pub dir: &'a Path,
@@ -184,7 +217,7 @@ pub fn pack_folder(root: &Path, args: PackArgs, filters: &ScanArgs) -> Result<()
     let skip = [args.dir.to_path_buf(), output.clone()];
     let opts = filters.options();
     let has_folder = |m: &Manifest| place(args.dir, m).is_ok_and(|p| p.is_dir());
-    let given = args.manifest.map(|_| folder_manifest(root, args.manifest, filters, &[])).transpose()?;
+    let given = args.manifest.map(|_| folder_manifest(root, args.manifest, filters, &[], None)).transpose()?;
     let (with, mut rest): (Vec<Manifest>, Vec<Manifest>) = match &given {
         Some(dm) => dm.files.iter().cloned().partition(has_folder),
         None => {
@@ -232,11 +265,19 @@ pub fn pack_folder(root: &Path, args: PackArgs, filters: &ScanArgs) -> Result<()
         Vec::new()
     });
 
+    // Music tracks keep their clips' lengths: look for them in the folder's loose banks too
+    // (each file's own are looked at by pack).
+    let wwise = edited.iter().any(|(m, edits)| m.audio.iter().any(|a| edits.contains_key(&a.id) && (a.wwise || matches!(a.format, Container::Bnk | Container::Pck))));
+    let banks = match wwise {
+        true => Arc::new(loose_bank_hircs(root, &skip)?),
+        false => Arc::default(),
+    };
+    let pack_opts = PackOptions { verify_source: !args.force, banks };
     let mut packed: Vec<(&Manifest, input::Input, PackResult, usize)> = Vec::new();
     for (m, edits) in &edited {
         let result = (|| -> Result<_> {
             let data = input::open(&place(root, m)?)?;
-            let result = pack(&data, m, edits, &PackOptions { verify_source: !args.force })?;
+            let result = pack(&data, m, edits, &pack_opts)?;
             Ok((data, result))
         })();
         match result {

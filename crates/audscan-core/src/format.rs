@@ -143,6 +143,25 @@ impl Track {
             _ => Some(file),
         }
     }
+
+    /// Like [`split_filename`](Self::split_filename), but a Wwise track with a known name
+    /// ([`Naming::short_name`](crate::names::Naming::short_name)) gets it after its ID:
+    /// `{id}_{name}.{ext}` (made safe, at most 100 characters). Pack finds edits under
+    /// either name.
+    pub fn named_split_filename(&self, index: usize) -> Option<String> {
+        let plain = self.split_filename(index)?;
+        let (Some(id), Some(name)) = (self.id, self.naming.short_name()) else { return Some(plain) };
+        let stem: String = file_stem(name).chars().take(100).collect();
+        let stem = stem.trim_end_matches(['.', ' ']);
+        if stem.is_empty() {
+            return Some(plain);
+        }
+        let ext = self.extension.as_deref()?;
+        Some(match plain.rsplit_once('/') {
+            Some((folder, _)) => format!("{folder}/{id}_{stem}.{ext}"),
+            None => format!("{id}_{stem}.{ext}"),
+        })
+    }
 }
 
 /// A name made safe as a file name on any system: letters, digits, spaces and `_-.()[]`
@@ -296,5 +315,22 @@ mod tests {
         let wem = Track { id: Some(42), language: Some("french".into()), extension: Some("wem".into()), ..Track::default() };
         assert_eq!(wem.split_filename(9).unwrap(), "french/42.wem");
         assert_eq!(Track::default().split_filename(0), None);
+    }
+
+    #[test]
+    fn named_split_filenames() {
+        let named = |name: Option<&str>, language: &str| {
+            let mut t = Track { id: Some(42), language: Some(language.into()), extension: Some("wem".into()), ..Track::default() };
+            t.naming.wwise_name = name.map(String::from);
+            t.named_split_filename(0).unwrap()
+        };
+        assert_eq!(named(Some("VO_Hello.wav"), "french"), "french/42_VO_Hello.wem");
+        assert_eq!(named(Some("Music\\Theme: Main v1.2.WAV"), "sfx"), "42_Theme_ Main v1.2.wem");
+        assert_eq!(named(Some("Init"), "sfx"), "42_Init.wem", "a bank's name has no extension");
+        assert_eq!(named(Some("..."), "sfx"), "42.wem", "nothing left of the name");
+        assert_eq!(named(None, "sfx"), "42.wem");
+        assert_eq!(named(Some(&"x".repeat(300)), "sfx").len(), "42_".len() + 100 + ".wem".len());
+        let fsb = Track { name: Some("a".into()), extension: Some("fsb".into()), ..Track::default() };
+        assert_eq!(fsb.named_split_filename(0).unwrap(), "a.fsb");
     }
 }

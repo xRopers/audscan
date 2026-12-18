@@ -50,6 +50,7 @@ audscan scan game.pak --tracks              # also list what's inside each bank 
 audscan scan game.bnk --tracks --names events.txt   # name Wwise events from a list (see Wwise names)
 audscan extract game.pak -m manifest.json -d audio/
 audscan extract game.pak -d audio/ --split  # also each sound inside a bank or package
+audscan extract game.bnk -d audio/ --split --named   # split sounds as <ID>_<Wwise name>.wem
 audscan extract game.pak -d audio/ --formats wem   # scan and extract in one go, WEMs only
 audscan scan game.pak --formats fmod        # FSB4 and FSB5 only (and wwise: WEM, BNK, PCK)
 audscan extract game.pak -d audio/ --split --convert   # every WEM also as .ogg or .wav
@@ -96,7 +97,7 @@ Open a file (or drop one on the window) and it's scanned straight away. Everythi
 
 **Audio > Extract all…** extracts everything, split and converted. Up and down arrows move through the list. The filter also matches Wwise names and events, and narrows a bank's track list to the matching tracks. A `SoundbanksInfo` file near the opened file is read by itself; **Audio > Load Wwise names…** adds any other list.
 
-To put sounds back, pick **Replace…** next to a file or a track and choose the new one (for a WEM, a WAV or Ogg Opus works too: it becomes a PCM or Opus WEM). It's checked straight away (the right kind of file, and whether it fits), marked as edited, and plays instead of the original (switch to **the original** to compare). **Audio > Import edits from folder…** takes every file you've changed in a folder written by Extract. The **Pack** window shows what's edited, does a dry run, and writes the packed file, which is read back and checked. The app asks before closing a file with edits that haven't been packed.
+To put sounds back, pick **Replace…** next to a file or a track and choose the new one (for a WEM, a WAV or Ogg Opus works too: it becomes a PCM or Opus WEM). It's checked straight away (the right kind of file, and whether it fits), marked as edited, and plays instead of the original (switch to **the original** to compare). **Audio > Import edits from folder…** takes every file you've changed in a folder written by Extract. Tick **Audio > Name split files after Wwise names** to extract split sounds as `<ID>_<name>.wem`. The **Pack** window shows what's edited, does a dry run, and writes the packed file, which is read back and checked. The app asks before closing a file with edits that haven't been packed.
 
 ![Packing a replaced WEM in the desktop app](docs/images/audscan-gui-pack.png)
 
@@ -135,6 +136,7 @@ How a changed sound fits:
 
 - **Banks and packages are rebuilt.** A SoundBank's media index and data are rewritten with the media moved to fit, keeping Wwise's 16-byte alignment, and the sound objects in `HIRC` get each moved media's new size and place (in the layouts of Wwise 2013 to 2022+). A package's lookup tables get the new sizes and positions, each file keeping its block alignment. An FSB5 bank gets the new track's header (with its own codec setup) and data, 32-byte aligned; the track keeps its name.
 - **Prefetch media.** A bank often keeps just the start of a streamed sound. Give it the whole new WEM (or a WAV or Ogg Opus) and pack cuts it the way Wwise does: after the first whole packet that reaches 100 ms, or as long as the old prefetch was. Put the same whole WEM where the sound is streamed from too (a loose `.wem` or a `.pck`), or the game plays the new start and then the old sound.
+- **Music.** A Wwise music track keeps the length of each clip's sound, and its trims, in the bank. When a replaced sound is music and its length changed, `pack` says so: a longer one is cut off where the old one ended, a shorter one is followed by silence. It looks in the packed file's own banks and, for a folder, every `.bnk` and `.pck` in it (music usually streams from a loose `.wem` or a package, with the track in a bank). Real clip lengths match their WEMs to the millisecond (Aniimo 604, BioShock DLCA 332).
 - **Smaller** than the original: padded to keep its place, inside the file where its format allows (a RIFF `JUNK` chunk, a SoundBank's data section, an FSB5 bank's sample data), with zeros after it otherwise. Nothing else in the file moves.
 - **At the end of the input** (a `.bnk`, `.pck` or `.wem` on its own, or the FSB5 bank that ends an FMOD Studio `.bank`), it can grow or shrink: the output changes size, and size fields in front of it are updated: a RIFF header and chunk sizes that run to the end of the file, and an index entry giving its offset and size (the `SNDH` chunk of a `.bank`).
 - **Bigger, in the middle of an archive**, it doesn't fit, and `pack` says by how many bytes. The archive's own index would need rewriting, which audscan can't do for formats it doesn't know. Make the sound shorter, or pack the bank on its own if the game loads it as a separate file.
@@ -169,6 +171,13 @@ Wwise banks and packages know their sounds only by number. `scan` gives each one
 audscan scan Windows/AFK_3DAY_10201.bnk --tracks
 names from .../GeneratedSoundBanks/Windows/SoundbanksInfo.xml
           #0  ...  426191996  SFX_Behav_Parmon_10201_Doubt_Start.wav  events: SFX_Behav_Parmon_10201_Doubt_Start
+```
+
+`extract --split --named` writes split sounds with their names after their IDs, `<ID>_<name>.wem` (sounds without a known name stay `<ID>.wem`), and `pack` finds edits under either name, without needing the names again:
+
+```
+audscan extract en/L18N__1_1_2_MainHome_Player_part2.bnk -d out/ --split --named --convert
+out/00000000/1012024196_VOX_Home04_PlayerGirl_007.wem  (and .ogg)
 ```
 
 Names and events are in the manifest too (`wwise_name`, `events` on each track, or on a loose `<ID>.wem`). Checked on Aniimo (Wwise 2023, 3,294 banks) and BioShock Infinite's first DLC (Wwise 2013, 190 banks and 7 packages): every WEM is named (42,063 and 77,801), and all 41,875 media → event pairs that Aniimo's `SoundbanksInfo.xml` lists are found from the banks alone. Without a `SoundbanksInfo` file, events still show, by number (`#1932672277`) unless a name list has them.

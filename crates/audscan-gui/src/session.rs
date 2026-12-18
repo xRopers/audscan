@@ -16,7 +16,6 @@ use std::time::Instant;
 
 use anyhow::{Context as _, Result};
 use audscan_core::input::{self, Input};
-use audscan_core::extract::split_files;
 use audscan_core::{
     AudioEdit, AudioEntry, AudioPlan, Edits, ExtractOptions, FieldUpdate, Manifest, Outcome, PackOptions, Pcm, Placement,
     NamedFile, Names, Rejected, ScanOptions, SourceInfo, audio_bytes, convert_wem, decode_file, extract_all, load_edits, pack, scan, track_bytes,
@@ -336,7 +335,7 @@ pub fn item_bytes(data: &[u8], entry: &AudioEntry, track: Option<usize>) -> Resu
 
 /// A file name for an item: the name extract would give it.
 pub fn item_file_name(entry: &AudioEntry, track: Option<usize>) -> String {
-    match track.and_then(|i| entry.tracks.get(i).and_then(|t| t.split_filename(i))) {
+    match track.and_then(|i| entry.tracks.get(i).and_then(|t| t.named_split_filename(i))) {
         Some(name) => name.rsplit('/').next().unwrap_or(&name).to_string(),
         None => entry.file.clone(),
     }
@@ -405,12 +404,12 @@ pub struct ExtractReport {
 
 /// Extract every file the manifest lists (or just `only`), optionally splitting banks and
 /// converting WEMs.
-pub fn extract(data: &[u8], manifest: &Manifest, only: Option<u32>, dir: &Path, split: bool, convert: bool) -> Result<ExtractReport> {
+pub fn extract(data: &[u8], manifest: &Manifest, only: Option<u32>, dir: &Path, split: bool, convert: bool, named: bool) -> Result<ExtractReport> {
     let mut manifest = manifest.clone();
     if let Some(id) = only {
         manifest.audio.retain(|a| a.id == id);
     }
-    let files = extract_all(data, &manifest, dir, &ExtractOptions { verify_source: false, split, convert })?;
+    let files = extract_all(data, &manifest, dir, &ExtractOptions { verify_source: false, split, convert, named })?;
     Ok(ExtractReport {
         files: files.len(),
         split: files.iter().map(|f| f.split.len()).sum(),
@@ -441,7 +440,7 @@ pub fn check_replacement(data: &[u8], manifest: &Manifest, selection: Selection,
     };
     let edits = BTreeMap::from([(selection.id, read_edit(&source)?)]);
     // The whole file's CRC is checked when packing for real.
-    let result = pack(data, manifest, &edits, &PackOptions { verify_source: false })?;
+    let result = pack(data, manifest, &edits, &PackOptions { verify_source: false, ..PackOptions::default() })?;
     Ok(result.audio.into_iter().next().expect("one edit, one plan"))
 }
 
@@ -469,14 +468,10 @@ pub fn import_edits(data: &[u8], manifest: &Manifest, dir: &Path) -> Result<(BTr
     let found = load_edits(data, manifest, dir)?;
     let mut edits = BTreeMap::new();
     for (&id, edit) in &found.edits {
-        let entry = manifest.audio.iter().find(|a| a.id == id).expect("edits are of listed audio");
+        let source = |track| found.sources.get(&(id, track)).cloned().expect("each edit's file is recorded");
         let source = match edit {
-            AudioEdit::File(_) => EditSource::File(dir.join(&entry.file)),
-            AudioEdit::Tracks(tracks) => {
-                let folder = dir.join(entry.file.rsplit_once('.').map_or(entry.file.as_str(), |(stem, _)| stem));
-                let names: BTreeMap<usize, String> = split_files(entry)?.into_iter().map(|(name, i)| (i, name)).collect();
-                EditSource::Tracks(tracks.keys().map(|t| (*t, folder.join(&names[t]))).collect())
-            }
+            AudioEdit::File(_) => EditSource::File(source(None)),
+            AudioEdit::Tracks(tracks) => EditSource::Tracks(tracks.keys().map(|&t| (t, source(Some(t)))).collect()),
         };
         edits.insert(id, source);
     }

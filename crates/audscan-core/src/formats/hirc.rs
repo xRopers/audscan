@@ -69,6 +69,22 @@ pub struct Clip {
     pub source_duration: f64,
 }
 
+/// The music tracks that place media `source` in a clip, with those clips (a track and a
+/// clip once each, though localized banks repeat them).
+pub fn clips_of<'a>(hircs: impl IntoIterator<Item = &'a Hirc>, source: u32) -> Vec<(u32, &'a Clip)> {
+    let mut out: Vec<(u32, &Clip)> = Vec::new();
+    for o in hircs.into_iter().flat_map(|h| &h.objects) {
+        if let Detail::MusicTrack { clips, .. } = &o.detail {
+            for c in clips.iter().filter(|c| c.source == source) {
+                if !out.iter().any(|(id, seen)| *id == o.id && *seen == c) {
+                    out.push((o.id, c));
+                }
+            }
+        }
+    }
+    out
+}
+
 struct Reader<'a> {
     data: &'a [u8],
     pos: usize,

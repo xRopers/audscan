@@ -20,10 +20,11 @@
 //! [`pack`] builds and checks everything in memory; [`PackResult::write_file`] writes the
 //! output through a temporary file, reads it back and checks it again before renaming.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::convert::prefetch::prefetch_len;
 use crate::convert::{convert_wem, ogg_opus_to_wem, wav_to_wem};
@@ -32,7 +33,9 @@ use crate::extract::{audio_bytes, split_files, track_bytes};
 use crate::format::{AudioFormat, Container, Reject, format_for};
 use crate::formats::{bnk, fsb5, pck, riff};
 use crate::input;
+use crate::formats::hirc::{Hirc, clips_of};
 use crate::manifest::{AudioEntry, Manifest};
+use crate::names::entry_hircs;
 use crate::output::write_via_temp;
 
 /// A change to one found file.
@@ -52,11 +55,15 @@ pub type Edits = BTreeMap<u32, AudioEdit>;
 pub struct PackOptions {
     /// Refuse to pack if the input's size or CRC differs from the manifest's.
     pub verify_source: bool,
+    /// Object hierarchies of other banks (say, the rest of a folder) whose music tracks
+    /// may play the media being replaced; the input's own banks are always looked at. See
+    /// [`music_note`].
+    pub banks: Arc<Vec<Hirc>>,
 }
 
 impl Default for PackOptions {
     fn default() -> Self {
-        Self { verify_source: true }
+        Self { verify_source: true, banks: Arc::default() }
     }
 }
 
@@ -209,10 +216,18 @@ pub fn pack(data: &[u8], manifest: &Manifest, edits: &Edits, opts: &PackOptions)
     }
     let input_len = data.len() as u64;
     let mut result = PackResult { audio: Vec::new(), fields: Vec::new(), patches: Vec::new(), input_len, output_len: input_len };
+    let mut own_hircs: Option<Vec<Hirc>> = None;
     for entry in &manifest.audio {
         let Some(edit) = edits.get(&entry.id) else { continue };
         let fail = |reason: String| Error::Edit { id: entry.id, offset: entry.offset, reason };
         let (bytes, outcome, mut notes) = pack_entry(audio_bytes(data, entry)?, entry, edit)?;
+        let media = new_media(manifest, entry, &bytes, &outcome);
+        if !media.is_empty() {
+            let own = own_hircs.get_or_insert_with(|| entry_hircs(data, &manifest.audio));
+            for (id, ms) in media {
+                notes.extend(music_note(own.iter().chain(opts.banks.iter()), id, ms));
+            }
+        }
         let new_len = bytes.len() as u64;
         let (bytes, placement, new_size) = if outcome == Outcome::Unchanged || new_len == entry.size {
             (bytes, Placement::InPlace, new_len)
@@ -266,6 +281,55 @@ pub fn pack(data: &[u8], manifest: &Manifest, edits: &Edits, opts: &PackOptions)
     }
     result.patches.sort_by_key(|p| p.offset);
     Ok(result)
+}
+
+/// The Wwise media a packed file replaced, and how long each new one is (ms): the WEMs
+/// of a bank's or package's replaced tracks, or a whole loose WEM named `<ID>.wem`.
+fn new_media(manifest: &Manifest, entry: &AudioEntry, bytes: &[u8], outcome: &Outcome) -> Vec<(u32, f64)> {
+    let ms = |samples: Option<u64>, rate: u32| samples.filter(|_| rate > 0).map(|s| s as f64 * 1000.0 / f64::from(rate));
+    match outcome {
+        Outcome::Replaced if entry.format == Container::Riff && entry.wwise && entry.offset == 0 => {
+            let stem = Path::new(&manifest.source.path).file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<u32>().ok());
+            let Some(id) = stem else { return Vec::new() };
+            let info = riff::Riff.parse(bytes).ok();
+            info.and_then(|i| ms(i.samples, i.sample_rate)).map(|ms| vec![(id, ms)]).unwrap_or_default()
+        }
+        Outcome::TracksReplaced(indices) if matches!(entry.format, Container::Bnk | Container::Pck) => {
+            let Ok(info) = format_for(entry.format).parse(bytes) else { return Vec::new() };
+            indices
+                .iter()
+                .filter_map(|&i| info.tracks.get(i))
+                .filter(|t| t.extension.as_deref() == Some("wem"))
+                .filter_map(|t| Some((u32::try_from(t.id?).ok()?, ms(t.samples, t.sample_rate)?)))
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// A warning when music tracks in `hircs` place media `id` in clips made for another
+/// length than `new_ms`. Wwise stores each clip's source length, trims and place on the
+/// track (and the segment's length) in the bank, so a longer sound is cut off where the
+/// old one ended and a shorter one leaves silence; pack doesn't change them.
+pub fn music_note<'a>(hircs: impl IntoIterator<Item = &'a Hirc>, id: u32, new_ms: f64) -> Option<String> {
+    let clips = clips_of(hircs, id);
+    let off: Vec<_> = clips.iter().filter(|(_, c)| (c.source_duration - new_ms).abs() >= 1.0).collect();
+    let (_, first) = off.first()?;
+    let mut tracks: Vec<u32> = off.iter().map(|(t, _)| *t).collect();
+    tracks.dedup();
+    let shown: Vec<String> = tracks.iter().take(3).map(u32::to_string).collect();
+    let more = if tracks.len() > 3 { format!(" (+{} more)", tracks.len() - 3) } else { String::new() };
+    let played = (first.source_duration + first.end_trim - first.begin_trim).max(0.0);
+    Some(format!(
+        "media {id} is music: track(s) {}{more} play it in a clip made for {:.0} ms ({:.0} ms of it heard); the new sound is {:.0} ms. \
+         The bank keeps the clip's length and trims, so {}; make it {:.0} ms long to fit",
+        shown.join(", "),
+        first.source_duration,
+        played,
+        new_ms,
+        if new_ms > first.source_duration { "it will be cut off where the old one ended" } else { "silence will play where the old one went on" },
+        first.source_duration,
+    ))
 }
 
 /// The new bytes of one file: `original` (its current bytes) with `edit` applied, what
@@ -483,55 +547,69 @@ pub struct FoundEdits {
     pub edits: Edits,
     /// Files that were there but match the original (extracted and not edited).
     pub unchanged: usize,
+    /// The file each edit was read from: by audio ID, and track index for a track's.
+    pub sources: BTreeMap<(u32, Option<usize>), PathBuf>,
 }
 
 /// Find edits in a folder written by `extract` (with `--split` for tracks): a file whose
 /// bytes no longer match the original, or a track's file in its bank's folder that no
-/// longer matches what `--split` wrote. Only one kind per file.
+/// longer matches what `--split` wrote, under its plain name or the name `--named` gives
+/// it (`{id}_{name}`, found by its ID, so names needn't be known now). Only one kind per
+/// file, and one file per track.
 pub fn load_edits(data: &[u8], manifest: &Manifest, dir: &Path) -> Result<FoundEdits> {
     let mut found = FoundEdits::default();
     for entry in &manifest.audio {
         let fail = |reason: String| Error::Edit { id: entry.id, offset: entry.offset, reason };
         let original = audio_bytes(data, entry)?;
         let path = dir.join(&entry.file);
-        let whole = match read_if_there(&path)? {
-            Some(bytes) if bytes.as_slice() != original => Some(bytes),
-            Some(_) => {
-                found.unchanged += 1;
-                None
-            }
-            None => None,
-        };
-        let beside = if entry.wwise { edited_beside(&path, original, &mut found.unchanged)? } else { Vec::new() };
-        let whole = one_edit(whole.map(|b| (entry.file.clone(), b)), beside).map_err(fail)?;
+        let mut candidates = Vec::new();
+        match read_if_there(&path)? {
+            Some(bytes) if bytes.as_slice() != original => candidates.push((path.clone(), bytes)),
+            Some(_) => found.unchanged += 1,
+            None => {}
+        }
+        if entry.wwise {
+            candidates.extend(edited_beside(&path, original, &mut found.unchanged)?);
+        }
+        let whole = one_edit(candidates).map_err(fail)?;
         let mut tracks = BTreeMap::new();
         let folder = dir.join(entry.file.rsplit_once('.').map_or(entry.file.as_str(), |(stem, _)| stem));
-        for (name, index) in split_files(entry)? {
-            let path = folder.join(&name);
+        let plain = split_files(entry)?;
+        let plain_names: HashSet<String> = plain.iter().map(|(name, _)| name.to_lowercase()).collect();
+        let mut listings = HashMap::new();
+        for (name, index) in plain {
             let original_track = track_bytes(entry, original, index)?;
-            let edited = match read_if_there(&path)? {
-                Some(bytes) if original_track.as_ref() == bytes.as_slice() => {
-                    found.unchanged += 1;
-                    None
+            let wwise_wem = name.ends_with(".wem") && matches!(entry.format, Container::Bnk | Container::Pck);
+            let mut names = vec![name.clone()];
+            if let Some(id) = entry.tracks[index].id {
+                names.extend(named_files(&folder, &name, id, wwise_wem, &plain_names, &mut listings)?);
+            }
+            let mut candidates = Vec::new();
+            for name in &names {
+                let path = folder.join(name);
+                match read_if_there(&path)? {
+                    Some(bytes) if original_track.as_ref() == bytes.as_slice() => found.unchanged += 1,
+                    Some(bytes) => candidates.push((path.clone(), bytes)),
+                    None => {}
                 }
-                other => other,
-            };
-            let beside = match name.ends_with(".wem") && matches!(entry.format, Container::Bnk | Container::Pck) {
-                true => edited_beside(&path, &original_track, &mut found.unchanged)?,
-                false => Vec::new(),
-            };
-            let Some(bytes) = one_edit(edited.map(|b| (name.clone(), b)), beside).map_err(fail)? else { continue };
+                if wwise_wem {
+                    candidates.extend(edited_beside(&path, &original_track, &mut found.unchanged)?);
+                }
+            }
+            let Some((path, bytes)) = one_edit(candidates).map_err(fail)? else { continue };
             if entry.format == Container::Fsb4 {
                 return Err(fail(format!("{name} was edited, but FSB4 tracks can't be put back one by one yet; replace the whole .fsb")));
             }
             tracks.insert(index, bytes);
+            found.sources.insert((entry.id, Some(index)), path);
         }
         match (whole, tracks.is_empty()) {
             (Some(_), false) => {
                 return Err(fail(format!("both {} and tracks split out of it were edited; keep one kind of edit per file", entry.file)));
             }
-            (Some(bytes), true) => {
+            (Some((path, bytes)), true) => {
                 found.edits.insert(entry.id, AudioEdit::File(bytes));
+                found.sources.insert((entry.id, None), path);
             }
             (None, false) => {
                 found.edits.insert(entry.id, AudioEdit::Tracks(tracks));
@@ -542,10 +620,70 @@ pub fn load_edits(data: &[u8], manifest: &Manifest, dir: &Path) -> Result<FoundE
     Ok(found)
 }
 
+/// Other names a track split out as `plain` (relative to its bank's `folder`) may have:
+/// `{id}_{anything}.{ext}` beside it, as `extract --named` writes (and for a WEM, such a
+/// `.wav`, `.opus` or `.ogg`, as a `.wem` name), unless that's another track's plain name.
+/// Folder listings are kept in `listings`.
+fn named_files(
+    folder: &Path,
+    plain: &str,
+    id: u64,
+    wwise_wem: bool,
+    plain_names: &HashSet<String>,
+    listings: &mut HashMap<PathBuf, Vec<String>>,
+) -> Result<Vec<String>> {
+    let (sub, file) = plain.rsplit_once('/').unwrap_or(("", plain));
+    let ext = file.rsplit_once('.').map_or("", |(_, e)| e);
+    let dir = if sub.is_empty() { folder.to_path_buf() } else { folder.join(sub) };
+    let list = match listings.entry(dir) {
+        std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
+        std::collections::hash_map::Entry::Vacant(v) => {
+            let names = list_file_names(v.key())?;
+            v.insert(names)
+        }
+    };
+    let prefix = format!("{id}_");
+    let mut names = BTreeSet::new();
+    for f in list.iter() {
+        let Some((stem, e)) = f.rsplit_once('.') else { continue };
+        let e = e.to_ascii_lowercase();
+        if stem.len() <= prefix.len() || !stem.starts_with(&prefix) {
+            continue;
+        }
+        if e != ext && !(wwise_wem && ["wav", "opus", "ogg"].contains(&e.as_str())) {
+            continue;
+        }
+        let name = if sub.is_empty() { format!("{stem}.{ext}") } else { format!("{sub}/{stem}.{ext}") };
+        if !plain_names.contains(&name.to_lowercase()) {
+            names.insert(name);
+        }
+    }
+    Ok(names.into_iter().collect())
+}
+
+/// The names of the files in `dir`; none if it isn't there.
+fn list_file_names(dir: &Path) -> Result<Vec<String>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io_err(dir)(e)),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(io_err(dir))?;
+        if entry.file_type().is_ok_and(|t| t.is_file())
+            && let Some(name) = entry.file_name().to_str()
+        {
+            names.push(name.to_string());
+        }
+    }
+    Ok(names)
+}
+
 /// Replacements beside a WEM's file (`X.wav`, `X.opus` or `X.ogg` for `X.wem`) that are
 /// edits: there, and not what `extract --convert` writes from the original WEM (which
-/// counts as unchanged). By file name.
-fn edited_beside(wem_path: &Path, original: &[u8], unchanged: &mut usize) -> Result<Vec<(String, Vec<u8>)>> {
+/// counts as unchanged).
+fn edited_beside(wem_path: &Path, original: &[u8], unchanged: &mut usize) -> Result<Vec<(PathBuf, Vec<u8>)>> {
     let mut converted = None;
     let mut edits = Vec::new();
     for ext in ["wav", "opus", "ogg"] {
@@ -555,20 +693,19 @@ fn edited_beside(wem_path: &Path, original: &[u8], unchanged: &mut usize) -> Res
         if converted.as_ref().is_some_and(|c| c.extension == ext && c.bytes == bytes) {
             *unchanged += 1;
         } else {
-            edits.push((path.file_name().unwrap().to_string_lossy().into_owned(), bytes));
+            edits.push((path, bytes));
         }
     }
     Ok(edits)
 }
 
-/// The one edit among a file's own and those beside it; more than one is an error.
-fn one_edit(own: Option<(String, Vec<u8>)>, beside: Vec<(String, Vec<u8>)>) -> std::result::Result<Option<Vec<u8>>, String> {
-    let mut all: Vec<_> = own.into_iter().chain(beside).collect();
+/// The one edit among a file's candidates; more than one is an error.
+fn one_edit(mut all: Vec<(PathBuf, Vec<u8>)>) -> std::result::Result<Option<(PathBuf, Vec<u8>)>, String> {
     if all.len() > 1 {
-        let names: Vec<_> = all.iter().map(|(name, _)| name.as_str()).collect();
+        let names: Vec<_> = all.iter().map(|(path, _)| path.file_name().unwrap_or_default().to_string_lossy()).collect();
         return Err(format!("{} were edited; keep one", names.join(" and ")));
     }
-    Ok(all.pop().map(|(_, bytes)| bytes))
+    Ok(all.pop())
 }
 
 fn read_if_there(path: &Path) -> Result<Option<Vec<u8>>> {

@@ -46,7 +46,9 @@ Still open:
 - Shown in `scan --tracks` and the manifest (`wwise_name`, `events` on tracks and loose `<ID>.wem`s).
 - Real checks: Aniimo, all 41,875 `MediaRefs` pairs found from HIRC alone (9 more from music switches); every WEM named in Aniimo (42,063) and BioShock DLCA (77,801), 77,721 of the latter with events once dialogue events were read.
 - GUI: done (tracks show the Wwise name, an Events column, tooltips with ID and every event; the filter matches names and events and narrows the tracks table; Audio > Load Wwise names…; a SoundbanksInfo near the file is read on open).
-- Still to do: split file names with names (opt-in), music clip lengths and a pack warning when a replaced music source changes length (`Clip` is read, unused), `STID` bank names.
+- Named split files: `extract --split --named [--names FILE]` writes `<ID>_<name>.<ext>` (`Track::named_split_filename`, `Naming::short_name`; at most 100 characters); `load_edits` finds `<ID>_*` files beside a track's plain name without needing names, records each edit's file (`FoundEdits::sources`); GUI checkbox Audio > Name split files after Wwise names. Real check: an Aniimo bank's 46 tracks named, an Ogg dropped on a named file packed back.
+- Music warning: `pack` notes when a replaced media is a music clip's source and its new length differs from the clip's stored source length by ≥ 1 ms (`hirc::clips_of`, `pack::music_note`), from the file's own banks and `PackOptions::banks` (the folder's loose `.bnk`/`.pck` in folder pack). Stored lengths equal the WEMs' (936 real clips). Real checks: Aniimo `Media/287662267.wem` (folder) and a BioShock PCK stream warned about. Pack doesn't change clips or segment lengths (that would need the music segment's markers too).
+- Still to do: `STID` bank names; the GUI looks only at the open file's banks for music.
 
 ## 5. FSB5 Vorbis → Ogg
 
