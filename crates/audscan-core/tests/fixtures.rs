@@ -103,6 +103,23 @@ fn only_the_chosen_formats_are_found() {
 }
 
 #[test]
+fn banks_are_named_by_their_stid() {
+    let f = audscan_fixtures::audio_archive();
+    let mut report = scan(&f.data, &ScanOptions::default());
+    let bank = report.audio.iter().find(|a| a.container == Container::Bnk && a.info.big_endian).unwrap();
+    assert_eq!(bank.info.naming.wwise_name.as_deref(), Some("Console_SFX"));
+    let package_bank = |audio: &[audscan_core::FoundAudio]| {
+        let pck = audio.iter().find(|a| a.container == Container::Pck && a.info.tracks.len() == 4).unwrap();
+        pck.info.tracks[0].naming.wwise_name.clone()
+    };
+    assert_eq!(package_bank(&report.audio).as_deref(), Some("Packed_Bank"));
+    // Naming from lists that don't know the bank keeps the name it gives itself.
+    let names = audscan_core::names::Names::parse("Some_Other_Name");
+    names.apply(&audscan_core::names::Links::default(), Path::new("x.bin"), &mut report.audio);
+    assert_eq!(package_bank(&report.audio).as_deref(), Some("Packed_Bank"));
+}
+
+#[test]
 fn audio_at_an_exact_offset() {
     let f = audscan_fixtures::audio_archive();
     let e = &f.expected[1];

@@ -48,7 +48,8 @@ Still open:
 - GUI: done (tracks show the Wwise name, an Events column, tooltips with ID and every event; the filter matches names and events and narrows the tracks table; Audio > Load Wwise names…; a SoundbanksInfo near the file is read on open).
 - Named split files: `extract --split --named [--names FILE]` writes `<ID>_<name>.<ext>` (`Track::named_split_filename`, `Naming::short_name`; at most 100 characters); `load_edits` finds `<ID>_*` files beside a track's plain name without needing names, records each edit's file (`FoundEdits::sources`); GUI checkbox Audio > Name split files after Wwise names. Real check: an Aniimo bank's 46 tracks named, an Ogg dropped on a named file packed back.
 - Music warning: `pack` notes when a replaced media is a music clip's source and its new length differs from the clip's stored source length by ≥ 1 ms (`hirc::clips_of`, `pack::music_note`), from the file's own banks and `PackOptions::banks` (the folder's loose `.bnk`/`.pck` in folder pack). Stored lengths equal the WEMs' (936 real clips). Real checks: Aniimo `Media/287662267.wem` (folder) and a BioShock PCK stream warned about. Pack doesn't change clips or segment lengths (that would need the music segment's markers too).
-- Still to do: `STID` bank names; the GUI looks only at the open file's banks for music.
+- `STID` bank names: a bank names itself from its `STID` entry for its own BKHD ID (`bnk::own_name`), as do PCK `bnk` tracks; a name list that doesn't know the bank keeps it. Older Wwise only: BioShock DLCA 184 of 190 banks (all equal to their file names; the other 6 have no `STID`), none in Aniimo or Once Human. The GUI's Contents column shows it before the track list.
+- Still to do: the GUI looks only at the open file's banks for music.
 
 ## 5. FSB5 Vorbis → Ogg
 

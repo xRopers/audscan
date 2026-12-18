@@ -180,7 +180,7 @@ audscan extract en/L18N__1_1_2_MainHome_Player_part2.bnk -d out/ --split --named
 out/00000000/1012024196_VOX_Home04_PlayerGirl_007.wem  (and .ogg)
 ```
 
-Names and events are in the manifest too (`wwise_name`, `events` on each track, or on a loose `<ID>.wem`). Checked on Aniimo (Wwise 2023, 3,294 banks) and BioShock Infinite's first DLC (Wwise 2013, 190 banks and 7 packages): every WEM is named (42,063 and 77,801), and all 41,875 media → event pairs that Aniimo's `SoundbanksInfo.xml` lists are found from the banks alone. Without a `SoundbanksInfo` file, events still show, by number (`#1932672277`) unless a name list has them.
+Banks from older Wwise versions (BioShock Infinite's, for one) also name themselves in an `STID` section, so a bank found inside an archive or a package gets its name without any list. Names and events are in the manifest too (`wwise_name`, `events` on each track, on a loose `<ID>.wem`, or on a bank that names itself). Checked on Aniimo (Wwise 2023, 3,294 banks) and BioShock Infinite's first DLC (Wwise 2013, 190 banks and 7 packages): every WEM is named (42,063 and 77,801), and all 41,875 media → event pairs that Aniimo's `SoundbanksInfo.xml` lists are found from the banks alone. Without a `SoundbanksInfo` file, events still show, by number (`#1932672277`) unless a name list has them.
 
 ## Formats
 

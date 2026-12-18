@@ -94,7 +94,9 @@ impl AudioFormat for Bnk {
         let bank = walk(data)?;
         let tracks: Vec<Track> = media(data, &bank)?.into_iter().map(|m| wem_track(&data[m.range.clone()], m.id.into(), m.range.start as u64)).collect();
         let codec = summarize(&tracks, "no media");
-        Ok(info_from_tracks(bank.end as u64, codec, bank.big_endian, tracks))
+        let mut info = info_from_tracks(bank.end as u64, codec, bank.big_endian, tracks);
+        info.naming.wwise_name = own_name(data, &bank);
+        Ok(info)
     }
 }
 
@@ -159,6 +161,41 @@ pub(crate) fn header_and_hirc(data: &[u8]) -> Option<(u32, u32, bool, Option<&[u
     }
     let (version, id) = (u32_at(data, bkhd.start, be), u32_at(data, bkhd.start + 4, be));
     Some((version, id, be, sections.body(b"HIRC").map(|r| &data[r])))
+}
+
+/// The bank names in a bank's `STID` section: a string type (1, banks), a count, then each
+/// bank's ID, a name length byte and the name. Older Wwise writes one into every bank,
+/// naming the bank itself (BioShock Infinite's 2,268 all do); newer banks have none. An
+/// `STID` that doesn't read gives nothing.
+fn bank_names(data: &[u8], bank: &Sections) -> Vec<(u32, String)> {
+    let Some(stid) = bank.body(b"STID") else { return Vec::new() };
+    let body = &data[stid];
+    if body.len() < 8 {
+        return Vec::new();
+    }
+    let count = u32_at(body, 4, bank.big_endian) as usize;
+    let mut names = Vec::new();
+    let mut pos = 8;
+    for _ in 0..count {
+        let Some(&len) = body.get(pos + 4) else { return Vec::new() };
+        let Some(name) = body.get(pos + 5..pos + 5 + len as usize) else { return Vec::new() };
+        names.push((u32_at(body, pos, bank.big_endian), String::from_utf8_lossy(name).into_owned()));
+        pos += 5 + len as usize;
+    }
+    names
+}
+
+/// The bank's own name, from its `STID` entry for the ID in its `BKHD`.
+fn own_name(data: &[u8], bank: &Sections) -> Option<String> {
+    let bkhd = bank.body(b"BKHD").filter(|r| r.len() >= 8)?;
+    let id = u32_at(data, bkhd.start + 4, bank.big_endian);
+    bank_names(data, bank).into_iter().find(|(i, n)| *i == id && !n.is_empty()).map(|(_, n)| n)
+}
+
+/// The name a bank gives itself in its `STID` section, if it has one (see [`Bnk`]'s parse).
+pub(crate) fn bank_name(data: &[u8]) -> Option<String> {
+    let bank = walk(data).ok()?;
+    own_name(data, &bank)
 }
 
 /// One DIDX entry with media: its WEM ID, where its bytes are in the bank, and where the
@@ -421,6 +458,29 @@ mod tests {
         assert_eq!(info.tracks.iter().map(|t| t.id).collect::<Vec<_>>(), [Some(7)]);
         // Media that isn't a WEM is listed, as unknown.
         assert_eq!(info.codec, "unknown");
+    }
+
+    #[test]
+    fn a_bank_is_named_by_its_own_stid_entry() {
+        let stid = |entries: &[(u32, &str)], count: u32| {
+            let mut body = [1u32.to_le_bytes(), count.to_le_bytes()].concat();
+            for (id, name) in entries {
+                body.extend_from_slice(&id.to_le_bytes());
+                body.push(name.len() as u8);
+                body.extend_from_slice(name.as_bytes());
+            }
+            section(b"STID", &body)
+        };
+        let named = |s: Vec<u8>| {
+            let mut bank = header();
+            bank.extend(s);
+            Bnk.parse(&bank).unwrap().naming.wwise_name
+        };
+        // The bank's ID is 0x04030201 (BKHD); another bank's entry doesn't name it.
+        assert_eq!(named(stid(&[(9, "Other"), (0x0403_0201, "Weapons")], 2)), Some("Weapons".into()));
+        assert_eq!(named(stid(&[(9, "Other")], 1)), None);
+        // A count running past the section gives nothing, and the bank still parses.
+        assert_eq!(named(stid(&[(0x0403_0201, "Weapons")], 3)), None);
     }
 
     #[test]

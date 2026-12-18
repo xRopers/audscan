@@ -1242,11 +1242,17 @@ fn track_hover(t: &Track) -> String {
 }
 
 /// What the Contents column shows: a single track's name, or how many tracks and the first
-/// few names.
+/// few names; a bank that names itself (`STID`) has its name first.
 pub fn contents(a: &AudioEntry) -> String {
-    if let Some(name) = a.naming.short_name() {
-        return name.to_string();
+    let tracks = track_contents(a);
+    match a.naming.short_name() {
+        Some(name) if tracks.is_empty() => name.to_string(),
+        Some(name) => format!("{name} ({tracks})"),
+        None => tracks,
     }
+}
+
+fn track_contents(a: &AudioEntry) -> String {
     match a.tracks.as_slice() {
         [] => String::new(),
         [one] => track_name(one),

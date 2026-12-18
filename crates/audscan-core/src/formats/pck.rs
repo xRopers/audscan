@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 
 use crate::format::{AudioFormat, AudioInfo, Container, Reject, Track};
-use crate::formats::bnk::{Bnk, check_wem, info_from_tracks, put_u32, summarize, u32_at, u64_at, wem_track};
+use crate::formats::bnk::{Bnk, bank_name, check_wem, info_from_tracks, put_u32, summarize, u32_at, u64_at, wem_track};
 use crate::formats::{Piece, relayout};
 
 pub struct Pck;
@@ -124,6 +124,7 @@ fn lookup_table(
             _ => Track {
                 id: Some(id),
                 codec: Some("SoundBank".into()),
+                naming: crate::names::Naming { wwise_name: bank_name(bytes), events: Vec::new() },
                 extension: Some(extension.into()),
                 offset,
                 size,

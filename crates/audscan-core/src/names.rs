@@ -485,7 +485,12 @@ fn apply_track(names: &Names, links: &Links, t: &mut Track) {
     let Some(id) = t.id.and_then(|id| u32::try_from(id).ok()) else { return };
     match t.extension.as_deref() {
         Some("wem") => t.naming = names.naming(links, id, false),
-        Some("bnk") => t.naming = names.naming(links, id, true),
+        Some("bnk") => {
+            // A name the bank gives itself (`STID`) stays when the lists don't know it.
+            let own = t.naming.wwise_name.take();
+            t.naming = names.naming(links, id, true);
+            t.naming.wwise_name = t.naming.wwise_name.take().or(own);
+        }
         _ => {}
     }
 }
