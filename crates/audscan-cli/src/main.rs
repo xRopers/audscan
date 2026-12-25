@@ -10,6 +10,7 @@ use audscan_core::names::name_file;
 use clap::{Args, Parser, Subcommand};
 
 mod folder;
+mod outputs;
 use serde::Serialize;
 
 #[derive(Parser)]
@@ -123,7 +124,8 @@ enum Command {
         /// .wem files
         #[arg(required = true)]
         files: Vec<PathBuf>,
-        /// Output directory [default: next to each input]
+        /// Output directory [default: next to each input]. Files of the same name go into
+        /// folders named after the ones they came from
         #[arg(short = 'd', long = "dir", value_name = "DIR")]
         dir: Option<PathBuf>,
     },
@@ -135,7 +137,8 @@ enum Command {
         /// .wav, .opus or .ogg files
         #[arg(required = true)]
         files: Vec<PathBuf>,
-        /// Output directory [default: next to each input]
+        /// Output directory [default: next to each input]. Files of the same name go into
+        /// folders named after the ones they came from
         #[arg(short = 'd', long = "dir", value_name = "DIR")]
         dir: Option<PathBuf>,
         /// The WEM to be replaced: a WAV must have its channels and sample rate (Opus its
@@ -228,21 +231,18 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Convert { files, dir } => {
             use rayon::prelude::*;
-            let results: Vec<_> = files
+            let jobs = outputs::plan(files, dir.as_deref())?;
+            let results: Vec<_> = jobs
                 .par_iter()
-                .map(|input| {
+                .map(|outputs::Job { input, output }| {
                     let result = (|| -> Result<(PathBuf, String, Option<String>)> {
                         let data = std::fs::read(input)?;
                         let c = convert_wem(&data)?;
-                        let name = input.with_extension(c.extension);
-                        let out = match &dir {
-                            Some(d) => d.join(name.file_name().unwrap()),
-                            None => name,
-                        };
+                        let out = output.with_extension(c.extension);
                         if same_file(&out, input) {
                             bail!("the output would overwrite the input");
                         }
-                        if let Some(d) = &dir {
+                        if dir.is_some() && let Some(d) = out.parent() {
                             std::fs::create_dir_all(d)?;
                         }
                         std::fs::write(&out, &c.bytes)?;
@@ -286,9 +286,10 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Encode { files, dir, like } => {
             let like = like.map(std::fs::read).transpose()?;
-            let results: Vec<_> = files
+            let jobs = outputs::plan(files, dir.as_deref())?;
+            let results: Vec<_> = jobs
                 .iter()
-                .map(|input| {
+                .map(|outputs::Job { input, output }| {
                     let result = (|| -> Result<(PathBuf, &str, Vec<String>)> {
                         let bytes = std::fs::read(input)?;
                         let (e, codec) = if bytes.starts_with(b"OggS") {
@@ -296,15 +297,11 @@ fn run(cli: Cli) -> Result<()> {
                         } else {
                             (wav_to_wem(&bytes, like.as_deref())?, "Wwise PCM 16-bit")
                         };
-                        let name = input.with_extension("wem");
-                        let out = match &dir {
-                            Some(d) => d.join(name.file_name().unwrap()),
-                            None => name,
-                        };
+                        let out = output.with_extension("wem");
                         if same_file(&out, input) {
                             bail!("the output would overwrite the input");
                         }
-                        if let Some(d) = &dir {
+                        if dir.is_some() && let Some(d) = out.parent() {
                             std::fs::create_dir_all(d)?;
                         }
                         std::fs::write(&out, &e.bytes)?;

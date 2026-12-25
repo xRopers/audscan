@@ -338,3 +338,41 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     out.sort();
     out
 }
+
+/// https://github.com/xRopers/audscan/issues/1
+#[test]
+fn convert_and_encode_keep_files_of_the_same_name_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rng = audscan_fixtures::Rng::new(9);
+    let folders = ["sfx", "english(us)"];
+    for (folder, frames) in folders.iter().zip([800, 1600]) {
+        fs::create_dir(dir.path().join(folder)).unwrap();
+        fs::write(dir.path().join(folder).join("100.wem"), audscan_fixtures::wwise_pcm_wem(1, frames, &mut rng)).unwrap();
+    }
+    let run = |args: &[&str]| audscan().current_dir(dir.path()).args(args).output().unwrap();
+    let read = |path: String| fs::read(dir.path().join(path)).unwrap();
+
+    // Each alone, for what it should give; then both at once, twice (a rerun replaces).
+    for folder in folders {
+        assert!(run(&["convert", &format!("{folder}/100.wem")]).status.success());
+    }
+    for _ in 0..2 {
+        let out = run(&["convert", "-d", "out", "sfx/100.wem", "english(us)/100.wem"]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        for folder in folders {
+            assert_eq!(read(format!("out/{folder}/100.wav")), read(format!("{folder}/100.wav")));
+        }
+    }
+    assert_ne!(read("out/sfx/100.wav".into()), read("out/english(us)/100.wav".into()));
+
+    assert!(run(&["encode", "-d", "wems", "sfx/100.wav", "english(us)/100.wav"]).status.success());
+    assert_ne!(read("wems/sfx/100.wem".into()), read("wems/english(us)/100.wem".into()));
+
+    // Two files that make one WEM: refused before anything is written.
+    fs::copy(dir.path().join("sfx/100.wav"), dir.path().join("sfx/100.opus")).unwrap();
+    let before = read("sfx/100.wem".into());
+    let out = run(&["encode", "sfx/100.wav", "sfx/100.opus"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("same file"));
+    assert_eq!(read("sfx/100.wem".into()), before);
+}
