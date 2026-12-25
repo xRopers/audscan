@@ -75,6 +75,56 @@ const CRC_TABLE: [u32; 256] = {
     table
 };
 
+/// The packets of a file holding one Ogg stream (as [`Ogg`] finds it: from its BOS page
+/// to its EOS page), and the last granule position, if any page gives one. Errors say why
+/// the file can't be read that way.
+pub(crate) fn packets(data: &[u8]) -> Result<(Vec<Vec<u8>>, Option<i64>), String> {
+    let (mut packets, mut granule, mut partial) = (Vec::new(), None, Vec::new());
+    let (mut pos, mut serial) = (0, None);
+    loop {
+        let page = page_at(&data[pos..]).map_err(|e| match e {
+            PageError::NotAPage if pos == 0 => "not an Ogg file".to_string(),
+            PageError::NotAPage => format!("no Ogg page at byte {pos} (several streams, or something after the stream?)"),
+            PageError::Truncated => format!("the page at byte {pos} is cut off"),
+            PageError::BadCrc => format!("the page at byte {pos} has a wrong CRC"),
+        })?;
+        match serial {
+            None if page.flags & BOS == 0 => return Err("the first page doesn't begin a stream".into()),
+            None => serial = Some(page.serial),
+            Some(s) if s != page.serial || page.flags & BOS != 0 => {
+                return Err("more than one stream (multiplexed or chained Ogg isn't supported)".into());
+            }
+            Some(_) => {}
+        }
+        if (page.flags & CONTINUED != 0) != !partial.is_empty() {
+            return Err(format!("the page at byte {pos} doesn't continue the packet before it as it should"));
+        }
+        let table = &data[pos + HEADER..pos + HEADER + data[pos + 26] as usize];
+        let mut at = 0;
+        for &lace in table {
+            partial.extend_from_slice(&page.body[at..at + lace as usize]);
+            at += lace as usize;
+            if lace < 255 {
+                packets.push(std::mem::take(&mut partial));
+            }
+        }
+        if page.granule != -1 {
+            granule = Some(page.granule);
+        }
+        pos += page.len;
+        if page.flags & EOS != 0 {
+            break;
+        }
+        if pos >= data.len() {
+            return Err("the stream has no end-of-stream page".into());
+        }
+    }
+    if !partial.is_empty() {
+        return Err("the last packet is cut off".into());
+    }
+    Ok((packets, granule))
+}
+
 /// What a stream's first packet says.
 #[derive(Debug, Clone, PartialEq)]
 struct Head {
@@ -190,6 +240,7 @@ impl AudioFormat for Ogg {
             wwise: false,
             tracks: Vec::new(),
             note,
+            naming: Default::default(),
         })
     }
 }

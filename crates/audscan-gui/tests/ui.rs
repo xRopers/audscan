@@ -213,6 +213,28 @@ fn replace_a_track_preview_it_and_pack() {
 }
 
 #[test]
+fn a_wav_replaces_a_wem_track_as_a_pcm_wem() {
+    let input = input();
+    let mut h = harness();
+    open(&mut h, &input);
+    let manifest = h.state().session.scanned.as_ref().unwrap().manifest.clone();
+    let (id, t, track) = manifest
+        .audio
+        .iter()
+        .filter(|a| a.format == audscan_core::Container::Bnk)
+        .find_map(|a| a.tracks.iter().enumerate().find(|(_, t)| t.codec.as_deref() == Some("PCM 16-bit") && t.note.is_none()).map(|(i, t)| (a.id, i, t.clone())))
+        .expect("a bank with a whole PCM WEM");
+    let selection = Selection { id, track: Some(t) };
+    let mut rng = audscan_fixtures::Rng::new(6);
+    let wav = input.path.with_file_name("line.wav");
+    std::fs::write(&wav, audscan_fixtures::pcm_wav(track.channels, track.sample_rate, 16, 20, &mut rng)).unwrap();
+    h.state_mut().replace_with(selection, wav.clone());
+    settle(&mut h);
+    assert_eq!(h.state().session.edit_path(selection), Some(&wav));
+    assert!(h.state().session.log.iter().any(|l| l.text.contains("made a Wwise PCM WEM from the WAV")), "{:?}", h.state().session.log);
+}
+
+#[test]
 fn unpacked_edits_are_confirmed_before_they_are_dropped() {
     let input = input();
     let mut h = harness();
@@ -241,4 +263,60 @@ fn unpacked_edits_are_confirmed_before_they_are_dropped() {
     h.run_steps(2);
     assert!(h.state().session.file.is_none());
     assert!(h.state().session.edits.is_empty());
+}
+
+#[test]
+fn wwise_names_beside_the_file_name_its_tracks_and_the_filter_finds_them() {
+    let input = input();
+    let mut h = harness();
+    open(&mut h, &input);
+    let manifest = h.state().session.scanned.as_ref().unwrap().manifest.clone();
+    let (id, t, media) = manifest
+        .audio
+        .iter()
+        .filter(|a| a.format == audscan_core::Container::Bnk)
+        .find_map(|a| a.tracks.iter().position(|t| t.id.is_some()).map(|i| (a.id, i, a.tracks[i].id.unwrap())))
+        .expect("a bank with media");
+    let event = audscan_core::formats::hirc::name_id("Play_Footstep_Gravel");
+    let xml = format!(
+        r#"<SoundBanksInfo><SoundBanks><SoundBank Id="1"><ShortName>Bank</ShortName><Media>
+<File Id="{media}"><ShortName>Footstep_Gravel_01.wav</ShortName></File></Media><Events>
+<Event Id="{event}" Name="Play_Footstep_Gravel"><MediaRefs><MediaRef Id="{media}"/></MediaRefs></Event>
+</Events></SoundBank></SoundBanks></SoundBanksInfo>"#
+    );
+    std::fs::write(input.path.with_file_name("SoundbanksInfo.xml"), xml).unwrap();
+    h.state_mut().request(Action::Rescan);
+    settle(&mut h);
+
+    let track = &h.state().session.audio().iter().find(|a| a.id == id).unwrap().tracks[t];
+    assert_eq!(track.naming.wwise_name.as_deref(), Some("Footstep_Gravel_01.wav"));
+    assert_eq!(track.naming.events[0].name.as_deref(), Some("Play_Footstep_Gravel"));
+    assert!(h.state().session.log.iter().any(|l| l.text.starts_with("Wwise names from")));
+
+    h.state_mut().filter = "gravel".into();
+    h.state_mut().select(Selection { id, track: Some(t) });
+    h.run_steps(3);
+    let entry = h.state().session.audio().iter().find(|a| a.id == id).unwrap();
+    if entry.tracks.len() > 1 {
+        h.get_by_label_contains("tracks match the filter");
+    }
+    h.get_by_label("Footstep_Gravel_01");
+    // In the tracks table and the player pane.
+    assert!(h.query_all_by_label_contains("Play_Footstep_Gravel").count() >= 2);
+
+    // Split files named after it; an edit there is imported.
+    let out_dir = input.path.with_file_name("named");
+    h.state_mut().name_split_files = true;
+    h.state_mut().extract_to(out_dir.clone(), None, true, false);
+    settle(&mut h);
+    let entry = h.state().session.audio().iter().find(|a| a.id == id).unwrap().clone();
+    let name = entry.tracks[t].named_split_filename(t).unwrap();
+    assert!(name.ends_with(&format!("{media}_Footstep_Gravel_01.wem")), "{name}");
+    let path = out_dir.join(entry.file.trim_end_matches(".bnk")).join(&name);
+    let mut rng = audscan_fixtures::Rng::new(8);
+    let track = &entry.tracks[t];
+    std::fs::write(&path, audscan_fixtures::pcm_wem(track.channels.max(1), track.sample_rate.max(8000), 30, &mut rng)).unwrap();
+    h.state_mut().import_edits_from(out_dir);
+    settle(&mut h);
+    assert_eq!(h.state().session.edit_path(Selection { id, track: Some(t) }), Some(&path));
 }

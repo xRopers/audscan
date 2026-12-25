@@ -468,6 +468,18 @@ pub fn bnk(big: bool, version: u32, media: &[(u32, Vec<u8>)], rng: &mut Rng) -> 
     (out, places)
 }
 
+/// `bank` with an `STID` section added at its end naming it `name`, as older Wwise writes
+/// into every bank: string type 1, one entry of the bank's ID (from BKHD), name length, name.
+pub fn with_stid(mut bank: Vec<u8>, name: &str, big: bool) -> Vec<u8> {
+    let mut body = u32_bytes(1, big).to_vec();
+    body.extend_from_slice(&u32_bytes(1, big));
+    body.extend_from_slice(&bank[12..16]);
+    body.push(name.len() as u8);
+    body.extend_from_slice(name.as_bytes());
+    bank.extend(section(b"STID", &body, big));
+    bank
+}
+
 /// One file in a package's lookup table.
 pub struct PckFile {
     pub id: u64,
@@ -776,9 +788,10 @@ pub fn audio_archive() -> Fixture {
     b.audio(&bank, m);
     b.gap();
 
-    // A big-endian bank (an older console) holding a RIFX WEM.
+    // A big-endian bank (an older console) holding a RIFX WEM, named in its STID.
     let wem = vorbis_wem(true, 1, 32000, 64000, 300, &mut b.rng);
     let (bank, at) = bnk(true, 0x30, &[(0xABCD, wem.clone())], &mut b.rng);
+    let bank = with_stid(bank, "Console_SFX", true);
     let mut m = Meta::new("bnk", "bnk BE", "Wwise Vorbis", 1, 32000, Some(64000));
     m.tracks = vec![wem_track(0xABCD, "Wwise Vorbis", 1, 32000, Some(64000), (at[0], wem.len()))];
     b.audio(&bank, m);
@@ -792,6 +805,7 @@ pub fn audio_archive() -> Fixture {
     // A package with a SoundBank, two streams with the same ID in different languages,
     // and an external file with a 64-bit ID.
     let (inner, _) = bnk(false, 0x88, &[(5, pcm_wem(1, 22050, 50, &mut b.rng))], &mut b.rng);
+    let inner = with_stid(inner, "Packed_Bank", false);
     let streams = [
         PckFile { id: 100, language: 0, bytes: vorbis_wem(false, 2, 48000, 48000, 400, &mut b.rng) },
         PckFile { id: 100, language: 1, bytes: vorbis_wem(false, 1, 48000, 24000, 200, &mut b.rng) },

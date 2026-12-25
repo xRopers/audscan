@@ -9,7 +9,7 @@ It's a sibling of [zscan](https://github.com/xRopers/zscan) (compressed streams)
 - **Scan** a file for WAV, Wwise WEM (RIFF and big-endian RIFX), Wwise SoundBanks (`.bnk`) and file packages (`.pck`), FMOD FSB4 and FSB5 banks and Ogg streams, with their codec, channels, sample rate and length, and what's inside each bank or package.
 - **Extract** them as `.wav`, `.wem`, `.bnk`, `.pck`, `.fsb` and `.ogg` files, byte for byte. With `--split`, every sound inside a bank or package also comes out as a file of its own: Wwise WEMs named by their ID, FMOD tracks by their name.
 - **Browse and play** it all in a desktop app: a table of everything found, each bank's tracks, a waveform and playback.
-- **Convert** WEMs to files any player opens: Wwise Vorbis and Opus to Ogg (rewrapped, not re-encoded, so nothing is lost), PCM, IMA ADPCM and PTADPCM to WAV. `audscan convert` for WEM files, or `extract --convert` for everything extracted.
+- **Convert** WEMs to files any player opens: Wwise Vorbis and Opus to Ogg (rewrapped, not re-encoded, so nothing is lost), PCM, IMA ADPCM and PTADPCM to WAV. `audscan convert` for WEM files, or `extract --convert` for everything extracted. With `convert -d`, WEMs of the same name from different folders (one per language, say) go into folders named after theirs.
 - **Put edited sounds back** into a copy of the file: replace a whole file, a WEM inside a Wwise bank or package, or a track of an FMOD bank. Banks are rebuilt around the new sound and the result is checked before it's written.
 
 ![audscan's desktop app: an FMOD bank's tracks, one selected with its waveform](docs/images/audscan-gui-bank.png)
@@ -47,13 +47,19 @@ cargo build --release
 ```bash
 audscan scan game.pak -o manifest.json      # list audio, write a manifest
 audscan scan game.pak --tracks              # also list what's inside each bank and package
+audscan scan game.bnk --tracks --names events.txt   # name Wwise events from a list (see Wwise names)
 audscan extract game.pak -m manifest.json -d audio/
 audscan extract game.pak -d audio/ --split  # also each sound inside a bank or package
+audscan extract game.bnk -d audio/ --split --named   # split sounds as <ID>_<Wwise name>.wem
 audscan extract game.pak -d audio/ --formats wem   # scan and extract in one go, WEMs only
 audscan scan game.pak --formats fmod        # FSB4 and FSB5 only (and wwise: WEM, BNK, PCK)
 audscan extract game.pak -d audio/ --split --convert   # every WEM also as .ogg or .wav
 audscan convert audio/*.wem -d playable/    # convert WEM files you already have
+audscan encode voice.wav music.opus --like 12345.wem   # make WEMs from a WAV (PCM) or Ogg Opus (pack does this by itself)
 audscan pack game.pak -m manifest.json -d audio/ -o game.new.pak   # put edited files back
+audscan scan Game/ -o manifest.json        # a whole folder: every file, several at a time
+audscan extract Game/ -d audio/ --split    # each file's audio in audio/<its path>/
+audscan pack Game/ -d audio/ -o mod/       # only the files that change, at their paths under mod/
 ```
 
 ```
@@ -75,7 +81,7 @@ audscan pack game.pak -m manifest.json -d audio/ -o game.new.pak   # put edited 
 
 The rows starting `#` list what's inside a bank or package (`--tracks`).
 
-Every command takes `--json`. The input is never modified. `extract` and `pack` refuse a file that no longer matches the manifest (`--force` overrides). `--show-rejected` lists headers that look like audio but can't be used, and why (a WAV with no `fmt ` chunk, a file cut off by the end of the input...).
+Every command takes `--json`. The input is never modified. Given a folder, `scan`, `extract` and `pack` work through every file under it (see [Folders](#folders)). `extract` and `pack` refuse a file that no longer matches the manifest (`--force` overrides). `--show-rejected` lists headers that look like audio but can't be used, and why (a WAV with no `fmt ` chunk, a file cut off by the end of the input...).
 
 ## Desktop app
 
@@ -85,13 +91,13 @@ audscan-gui [FILE]
 
 Open a file (or drop one on the window) and it's scanned straight away. Everything found is listed in a table you can sort and filter (by format, codec, name or offset), and a strip along the top shows where each file sits. Click one to see its details:
 
-- a bank or package lists its tracks (names or Wwise IDs, languages, codecs, lengths); pick one;
+- a bank or package lists its tracks (names or Wwise IDs, languages, codecs, lengths, and for Wwise the events that play each one: see [Wwise names](#wwise-names)); pick one;
 - the waveform of the selected sound; **Play** (or Space) plays it, and clicking the waveform plays from there;
 - **Save file…** or **Save track…** writes it as it is; **Save as Ogg/WAV…** converts a WEM; **Extract tracks…** splits a whole bank.
 
-**Audio > Extract all…** extracts everything, split and converted. Up and down arrows move through the list.
+**Audio > Extract all…** extracts everything, split and converted. Up and down arrows move through the list. The filter also matches Wwise names and events, and narrows a bank's track list to the matching tracks. A `SoundbanksInfo` file near the opened file is read by itself; **Audio > Load Wwise names…** adds any other list.
 
-To put sounds back, pick **Replace…** next to a file or a track and choose the new one. It's checked straight away (the right kind of file, and whether it fits), marked as edited, and plays instead of the original (switch to **the original** to compare). **Audio > Import edits from folder…** takes every file you've changed in a folder written by Extract. The **Pack** window shows what's edited, does a dry run, and writes the packed file, which is read back and checked. The app asks before closing a file with edits that haven't been packed.
+To put sounds back, pick **Replace…** next to a file or a track and choose the new one (for a WEM, a WAV or Ogg Opus works too: it becomes a PCM or Opus WEM). It's checked straight away (the right kind of file, and whether it fits), marked as edited, and plays instead of the original (switch to **the original** to compare). **Audio > Import edits from folder…** takes every file you've changed in a folder written by Extract. Tick **Audio > Name split files after Wwise names** to extract split sounds as `<ID>_<name>.wem`. The **Pack** window shows what's edited, does a dry run, and writes the packed file, which is read back and checked. The app asks before closing a file with edits that haven't been packed.
 
 ![Packing a replaced WEM in the desktop app](docs/images/audscan-gui-pack.png)
 
@@ -114,20 +120,28 @@ audscan pack game.pak -m manifest.json -d audio/ -o game.new.pak   # 4. write a 
 
 | What was found | Replace it with |
 |---|---|
-| A WAV, WEM, Ogg, FSB4 or FSB5 bank, SoundBank or package, whole | a file of the same kind: a WEM for a WEM, a WAV for a WAV |
-| A WEM or SoundBank inside a Wwise `.bnk` or `.pck` (split out as `<ID>.wem`, `<ID>.bnk`) | a WEM (or SoundBank) in the same byte order |
+| A WAV, WEM, Ogg, FSB4 or FSB5 bank, SoundBank or package, whole | a file of the same kind: a WEM for a WEM, a WAV for a WAV; for a WEM, also a WAV or Ogg Opus (`<name>.wav`, `.opus` or `.ogg` beside `<name>.wem`) |
+| A WEM or SoundBank inside a Wwise `.bnk` or `.pck` (split out as `<ID>.wem`, `<ID>.bnk`) | a WEM (or SoundBank) in the same byte order, or a WAV or Ogg Opus (`<ID>.wav`, `.opus` or `.ogg` beside `<ID>.wem`) |
 | A track of an FSB5 bank (split out as `<name>.fsb` or `.wav`) | a one-track `.fsb` of the bank's codec, from FMOD's FSBank or split out by audscan; for a PCM bank, also a WAV of its sample format |
 
-audscan doesn't encode audio: make a new WEM with Wwise (in the codec the game uses) and an FSB with FMOD's FSBank. It says so when a WEM's codec changes, since the game's sound objects may expect the old one.
+A WAV given for a WEM is made into a Wwise PCM WEM, so a Wwise game can be modded without Wwise: any PCM or float WAV, made 16-bit, at the channel count and sample rate of the WEM it replaces (resample it first if they differ). PCM is uncompressed, so it's several times the size of a Vorbis or ADPCM original; that's fine for a bank or package on its own, which can grow, but in the middle of an archive it has to fit.
+
+For something smaller, an Ogg Opus file (from opusenc, ffmpeg or any Opus encoder; mono or stereo) is made into a Wwise Opus WEM holding the same packets, nothing re-encoded. It needs a game on Wwise 2019.2.3 or later, which plays that kind of Opus; the channel count must match the WEM it replaces (Opus always plays at 48 kHz, so the rate doesn't matter). Ogg Vorbis can't be used: Wwise's Vorbis needs its own codebooks.
+
+`audscan encode voice.wav --like 12345.wem` makes one on its own. The `.wav` and `.ogg` files `extract --convert` writes don't count as edits until they're changed.
+
+Otherwise audscan doesn't encode audio: make a new WEM with Wwise (in the codec the game uses) and an FSB with FMOD's FSBank. It says so when a WEM's codec changes, since the game's sound objects may expect the old one.
 
 How a changed sound fits:
 
-- **Banks and packages are rebuilt.** A SoundBank's media index and data are rewritten with the media moved to fit, keeping Wwise's 16-byte alignment, and a sound object that records the media's size (in `HIRC`) gets the new one. A package's lookup tables get the new sizes and positions, each file keeping its block alignment. An FSB5 bank gets the new track's header (with its own codec setup) and data, 32-byte aligned; the track keeps its name.
+- **Banks and packages are rebuilt.** A SoundBank's media index and data are rewritten with the media moved to fit, keeping Wwise's 16-byte alignment, and the sound objects in `HIRC` get each moved media's new size and place (in the layouts of Wwise 2013 to 2022+). A package's lookup tables get the new sizes and positions, each file keeping its block alignment. An FSB5 bank gets the new track's header (with its own codec setup) and data, 32-byte aligned; the track keeps its name.
+- **Prefetch media.** A bank often keeps just the start of a streamed sound. Give it the whole new WEM (or a WAV or Ogg Opus) and pack cuts it the way Wwise does: after the first whole packet that reaches 100 ms, or as long as the old prefetch was. Put the same whole WEM where the sound is streamed from too (a loose `.wem` or a `.pck`), or the game plays the new start and then the old sound.
+- **Music.** A Wwise music track keeps the length of each clip's sound, and its trims, in the bank. When a replaced sound is music and its length changed, `pack` says so: a longer one is cut off where the old one ended, a shorter one is followed by silence. It looks in the packed file's own banks and, for a folder, every `.bnk` and `.pck` in it (music usually streams from a loose `.wem` or a package, with the track in a bank). Real clip lengths match their WEMs to the millisecond (Aniimo 604, BioShock DLCA 332).
 - **Smaller** than the original: padded to keep its place, inside the file where its format allows (a RIFF `JUNK` chunk, a SoundBank's data section, an FSB5 bank's sample data), with zeros after it otherwise. Nothing else in the file moves.
 - **At the end of the input** (a `.bnk`, `.pck` or `.wem` on its own, or the FSB5 bank that ends an FMOD Studio `.bank`), it can grow or shrink: the output changes size, and size fields in front of it are updated: a RIFF header and chunk sizes that run to the end of the file, and an index entry giving its offset and size (the `SNDH` chunk of a `.bank`).
 - **Bigger, in the middle of an archive**, it doesn't fit, and `pack` says by how many bytes. The archive's own index would need rewriting, which audscan can't do for formats it doesn't know. Make the sound shorter, or pack the bank on its own if the game loads it as a separate file.
 
-Not yet: prefetch media (replace the whole sound where it's streamed from), FSB4 tracks one by one (replace the whole `.fsb`), and growing a file in the middle of an archive.
+Not yet: FSB4 tracks one by one (replace the whole `.fsb`), and growing a file in the middle of an archive.
 
 Checked on real games, each result scanned again and played with vgmstream r2117:
 
@@ -135,6 +149,38 @@ Checked on real games, each result scanned again and played with vgmstream r2117
 - **BioShock Infinite**: 3 WEMs replaced in the 486 MB SFX package, one growing from 388 KB to 10.9 MB. All 613 files in the new package are the intended ones, with their IDs and languages.
 - **Slay the Spire 2**: in a `.bank` cut out of the game, a track swapped for one 3.5 times its size. The RIFF, `SNDH` and `SND` sizes are updated, and vgmstream plays all 6 tracks, the new one exactly as its source.
 - **Once Human**: a WEM in the middle of a 287 MB archive replaced by a smaller one: padded with `JUNK`, nothing else in the archive changed, and it decodes exactly as the replacement.
+
+## Folders
+
+A game is usually many archives. Give `scan`, `extract` or `pack` a folder and they work on every file under it:
+
+- `scan Game/` scans every file, several at a time, and prints a line for each file that holds audio (`--each` lists the audio in each one). `-o` writes one manifest for the folder (version 2: a version 1 manifest per file, its path relative to the folder). Once Human's 1,725 files (122 GB) take about 30 seconds once they're in the disk cache.
+- `extract Game/ -d audio/` writes each file's audio to `audio/<its path in the folder>/`, the same as extracting that file alone into that folder.
+- `pack Game/ -d audio/ -o mod/` packs each file that has a folder of edits and writes only the ones that change, at the same paths under `mod/`, ready to copy over the game's files. Nothing is written unless every file packs and verifies. The output folder can't be inside the input.
+
+A streamed Wwise sound has two halves: the whole sound (in a `.pck`, or a loose `<ID>.wem`) and its first part, kept as prefetch media in one or more banks. When `pack` is given a folder, editing either half is enough: the same new sound goes to every other copy of that ID in the folder, and the banks' prefetch is cut from it. Each copy it adds is listed as `linked`. Localized sounds share their ID across languages, so a copy is only linked within the same language: a package names each file's language, and a bank's comes from a folder named after one (`English(US)/`). In BioShock Infinite's first DLC, one English voice line edited in its package reached the prefetch media in the 4 English banks holding it, and none of the other 5 languages.
+
+## Wwise names
+
+Wwise banks and packages know their sounds only by number. `scan` gives each one a name where it can:
+
+- **Events, from the banks themselves.** audscan reads each bank's object hierarchy (`HIRC`) and follows every event (and dialogue event) to the sounds and music tracks it can play, across all the banks of a folder. Every media ID gets the events that play it.
+- **Names, from Wwise's own lists.** Games often ship `SoundbanksInfo.xml` (or `.json`) beside their banks. It names every event, bank and media file, so each sound also gets the name of the WAV it was made from. `scan` reads one found in the folder, or in a file's folder or the two above it. Other lists can be given with `--names FILE`: any text with event or bank names in it (one per line, or Wwise's `.txt` lists). Wwise's ID for a name is a hash of it, so a name is matched wherever its ID turns up.
+
+```
+audscan scan Windows/AFK_3DAY_10201.bnk --tracks
+names from .../GeneratedSoundBanks/Windows/SoundbanksInfo.xml
+          #0  ...  426191996  SFX_Behav_Parmon_10201_Doubt_Start.wav  events: SFX_Behav_Parmon_10201_Doubt_Start
+```
+
+`extract --split --named` writes split sounds with their names after their IDs, `<ID>_<name>.wem` (sounds without a known name stay `<ID>.wem`), and `pack` finds edits under either name, without needing the names again:
+
+```
+audscan extract en/L18N__1_1_2_MainHome_Player_part2.bnk -d out/ --split --named --convert
+out/00000000/1012024196_VOX_Home04_PlayerGirl_007.wem  (and .ogg)
+```
+
+Banks from older Wwise versions (BioShock Infinite's, for one) also name themselves in an `STID` section, so a bank found inside an archive or a package gets its name without any list. Names and events are in the manifest too (`wwise_name`, `events` on each track, on a loose `<ID>.wem`, or on a bank that names itself). Checked on Aniimo (Wwise 2023, 3,294 banks) and BioShock Infinite's first DLC (Wwise 2013, 190 banks and 7 packages): every WEM is named (42,063 and 77,801), and all 41,875 media → event pairs that Aniimo's `SoundbanksInfo.xml` lists are found from the banks alone. Without a `SoundbanksInfo` file, events still show, by number (`#1932672277`) unless a name list has them.
 
 ## Formats
 

@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use audscan_core::AudioEntry;
+use audscan_core::{AudioEntry, Naming, Track};
 use egui::{Align, Color32, Key, Layout, Modifiers, RichText, Sense, Ui, ViewportCommand};
 use egui_extras::{Column, TableBuilder};
 
@@ -52,6 +52,8 @@ pub struct App {
     show_log: bool,
     pub show_rejected: bool,
     pub show_pack: bool,
+    /// Split Wwise tracks get their Wwise names after their IDs (`{id}_{name}.wem`).
+    pub name_split_files: bool,
     /// Play the original of an edited sound instead of its replacement.
     pub show_original: bool,
     /// An action waiting for the user to agree to discard unpacked edits.
@@ -77,6 +79,7 @@ impl App {
             show_log: false,
             show_rejected: false,
             show_pack: false,
+            name_split_files: false,
             show_original: false,
             confirm: None,
             allow_close: false,
@@ -113,8 +116,9 @@ impl App {
     fn open_file(&mut self, path: PathBuf) {
         self.deselect();
         let opts = self.session.scan_options.clone();
+        let names = self.session.names.clone();
         self.jobs.start("Opening and scanning", move || {
-            finish("Open", session::open_and_scan(&path, &opts), Session::set_opened)
+            finish("Open", session::open_and_scan(&path, &opts, &names), Session::set_opened)
         });
     }
 
@@ -122,9 +126,10 @@ impl App {
         let Some(file) = &self.session.file else { return };
         let file = session::OpenFile { path: file.path.clone(), data: file.data.clone() };
         let opts = self.session.scan_options.clone();
+        let names = self.session.names.clone();
         self.deselect();
         self.jobs.start("Scanning", move || {
-            let scanned = session::run_scan(&file, &opts);
+            let scanned = session::run_scan(&file, &opts, &names);
             Box::new(move |s: &mut Session| s.set_scanned(scanned))
         });
     }
@@ -231,7 +236,8 @@ impl App {
             (Some(t), _) if t.extension.as_deref() == Some("bnk") => ("a SoundBank", &["bnk"]),
             (Some(_), audscan_core::Container::Fsb5) if entry.codec.starts_with("PCM") => ("a WAV or one-track FSB5", &["wav", "fsb"]),
             (Some(_), audscan_core::Container::Fsb5) => ("a one-track FSB5", &["fsb"]),
-            (Some(_), _) => ("a WEM", &["wem"]),
+            (Some(_), _) => ("a WEM, or a WAV or Ogg Opus to make one of", &["wem", "wav", "opus", "ogg"]),
+            (None, audscan_core::Container::Riff) if entry.wwise => ("a WEM, or a WAV or Ogg Opus to make one of", &["wem", "wav", "opus", "ogg"]),
             (None, _) => ("a file of the same kind", &[entry.extension()]),
         };
         let title = format!("Replacement for {} ({kind})", session::describe(selection));
@@ -256,6 +262,18 @@ impl App {
                 }
             })
         });
+    }
+
+    fn load_names_with_dialog(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Wwise names: a SoundbanksInfo file, or a list of event or bank names")
+            .add_filter("Name lists", &["xml", "json", "txt"])
+            .add_filter("All files", &["*"])
+            .pick_file()
+        else {
+            return;
+        };
+        self.jobs.start("Reading names", move || finish("Load names", session::load_names(&path), move |s, names| s.add_names(&path, names)));
     }
 
     fn import_with_dialog(&mut self) {
@@ -310,8 +328,9 @@ impl App {
     pub fn extract_to(&mut self, dir: PathBuf, only: Option<u32>, split: bool, convert: bool) {
         let (Some(data), Some(scanned)) = (self.data(), &self.session.scanned) else { return };
         let manifest = scanned.manifest.clone();
+        let named = self.name_split_files;
         self.jobs.start("Extracting", move || {
-            let result = session::extract(&data, &manifest, only, &dir, split, convert);
+            let result = session::extract(&data, &manifest, only, &dir, split, convert, named);
             finish("Extract", result, move |s, r| {
                 let mut text = format!("extracted {} file(s) to {}", r.files, dir.display());
                 if split {
@@ -474,6 +493,9 @@ impl App {
                 ui.close();
                 self.extract_with_dialog(None, true, true);
             }
+            ui.checkbox(&mut self.name_split_files, "Name split files after Wwise names").on_hover_text(
+                "Split Wwise sounds are written as <ID>_<name>.wem when their names are known, not just <ID>.wem. Import edits finds either",
+            );
             ui.separator();
             match self.selected {
                 Some(sel) => {
@@ -508,6 +530,14 @@ impl App {
                 }
             }
             ui.separator();
+            if ui
+                .add_enabled(!busy, egui::Button::new("Load Wwise names…"))
+                .on_hover_text("A SoundbanksInfo.xml/.json, or any text with event or bank names in it. A SoundbanksInfo file near the opened file is read by itself")
+                .clicked()
+            {
+                ui.close();
+                self.load_names_with_dialog();
+            }
             if ui
                 .add_enabled(has_audio && !busy, egui::Button::new("Import edits from folder…"))
                 .on_hover_text("A folder written by Extract (split), with some files replaced by edited ones")
@@ -638,6 +668,8 @@ impl App {
                     || a.label().to_lowercase().contains(&needle)
                     || a.codec.to_lowercase().contains(&needle)
                     || contents(a).to_lowercase().contains(&needle)
+                    || naming_matches(&a.naming, &needle)
+                    || a.tracks.iter().any(|t| track_matches(t, &needle))
                     || format!("{:#x}", a.offset).contains(&needle)
             })
             .collect();
@@ -831,6 +863,14 @@ impl App {
                 Some(EditSource::Tracks(tracks)) => tracks.keys().copied().collect(),
                 _ => Vec::new(),
             };
+            let needle = self.filter.trim().to_lowercase();
+            let mut rows: Vec<usize> = (0..entry.tracks.len()).filter(|&i| track_matches(&entry.tracks[i], &needle)).collect();
+            if rows.is_empty() {
+                rows = (0..entry.tracks.len()).collect();
+            } else if rows.len() < entry.tracks.len() {
+                ui.weak(format!("{} of {} tracks match the filter", rows.len(), entry.tracks.len()));
+            }
+            let named = entry.tracks.iter().any(|t| !t.naming.is_empty());
             let mut clicked = None;
             TableBuilder::new(ui)
                 .id_salt("tracks")
@@ -844,9 +884,10 @@ impl App {
                 .column(Column::auto().at_least(110.0))
                 .column(Column::auto().at_least(30.0))
                 .column(Column::auto().at_least(50.0))
-                .column(Column::remainder().at_least(50.0))
+                .column(Column::auto().at_least(50.0))
+                .column(Column::remainder().at_least(if named { 120.0 } else { 0.0 }))
                 .header(20.0, |mut header| {
-                    for label in ["#", "Name", "Type", "Codec", "Ch", "Rate", "Length"] {
+                    for label in ["#", "Name", "Type", "Codec", "Ch", "Rate", "Length", if named { "Events" } else { "" }] {
                         header.col(|ui| {
                             ui.strong(label);
                         });
@@ -854,17 +895,18 @@ impl App {
                 })
                 .body(|body| {
                     let row_height = 20.0;
-                    body.rows(row_height, entry.tracks.len(), |mut row| {
-                        let i = row.index();
+                    body.rows(row_height, rows.len(), |mut row| {
+                        let i = rows[row.index()];
                         let t = &entry.tracks[i];
                         row.set_selected(current == Some(i));
                         row.col(|ui| {
                             ui.label(i.to_string());
                         });
                         row.col(|ui| {
+                            let shown = track_name(t);
                             let name = match &t.language {
-                                Some(lang) if lang != "sfx" => format!("{} [{lang}]", t.display_name()),
-                                _ => t.display_name(),
+                                Some(lang) if lang != "sfx" => format!("{shown} [{lang}]"),
+                                _ => shown,
                             };
                             if edited.contains(&i) {
                                 ui.colored_label(EDITED_COLOR, "edited");
@@ -887,11 +929,15 @@ impl App {
                             let seconds = t.samples.filter(|_| t.sample_rate > 0).map(|s| s as f64 / f64::from(t.sample_rate));
                             ui.label(length(seconds));
                         });
+                        row.col(|ui| {
+                            if !t.naming.events.is_empty() {
+                                let events: Vec<String> = t.naming.events.iter().map(ToString::to_string).collect();
+                                ui.add(egui::Label::new(events.join(", ")).truncate());
+                            }
+                        });
                         let response = row.response();
-                        let response = match &t.note {
-                            Some(note) => response.on_hover_text(note),
-                            None => response,
-                        };
+                        let hover = track_hover(t);
+                        let response = if hover.is_empty() { response } else { response.on_hover_text(hover) };
                         if response.clicked() {
                             clicked = Some(i);
                         }
@@ -910,7 +956,10 @@ impl App {
         }
         if let Some(i) = selection.track {
             let t = &entry.tracks[i];
-            ui.label(RichText::new(format!("Track {i}: {}", t.display_name())).strong());
+            ui.label(RichText::new(format!("Track {i}: {}", track_name(t))).strong());
+            if !t.naming.events.is_empty() {
+                ui.label(t.naming.summary(3)).on_hover_text(track_hover(t));
+            }
             ui.horizontal(|ui| {
                 let busy = self.jobs.busy();
                 if ui.add_enabled(!busy, egui::Button::new("Save track…")).clicked() {
@@ -1156,14 +1205,59 @@ impl eframe::App for App {
     }
 }
 
+/// A track's name as the tables show it: its Wwise name if known.
+fn track_name(t: &Track) -> String {
+    t.naming.short_name().map_or_else(|| t.display_name(), String::from)
+}
+
+fn naming_matches(n: &Naming, needle: &str) -> bool {
+    n.wwise_name.as_ref().is_some_and(|w| w.to_lowercase().contains(needle))
+        || n.events.iter().any(|e| e.name.as_ref().is_some_and(|name| name.to_lowercase().contains(needle)) || e.id.to_string() == needle)
+}
+
+/// Whether the filter picks this track (an empty filter picks every one).
+fn track_matches(t: &Track, needle: &str) -> bool {
+    needle.is_empty() || t.display_name().to_lowercase().contains(needle) || naming_matches(&t.naming, needle)
+}
+
+/// A track's ID, Wwise name, every event and note, for its row's tooltip.
+fn track_hover(t: &Track) -> String {
+    let mut lines = Vec::new();
+    if t.naming.wwise_name.is_some() {
+        lines.push(t.display_name());
+    }
+    if let Some(w) = &t.naming.wwise_name {
+        lines.push(format!("Wwise source: {w}"));
+    }
+    for e in &t.naming.events {
+        lines.push(match &e.name {
+            Some(name) => format!("event {name} ({})", e.id),
+            None => format!("event {}", e.id),
+        });
+    }
+    if let Some(note) = &t.note {
+        lines.push(note.clone());
+    }
+    lines.join("\n")
+}
+
 /// What the Contents column shows: a single track's name, or how many tracks and the first
-/// few names.
+/// few names; a bank that names itself (`STID`) has its name first.
 pub fn contents(a: &AudioEntry) -> String {
+    let tracks = track_contents(a);
+    match a.naming.short_name() {
+        Some(name) if tracks.is_empty() => name.to_string(),
+        Some(name) => format!("{name} ({tracks})"),
+        None => tracks,
+    }
+}
+
+fn track_contents(a: &AudioEntry) -> String {
     match a.tracks.as_slice() {
         [] => String::new(),
-        [one] => one.display_name(),
+        [one] => track_name(one),
         many => {
-            let names: Vec<_> = many.iter().map(|t| t.display_name()).filter(|n| !n.is_empty()).take(3).collect();
+            let names: Vec<_> = many.iter().map(track_name).filter(|n| !n.is_empty()).take(3).collect();
             let more = if many.len() > names.len() && !names.is_empty() { ", …" } else { "" };
             let sep = if names.is_empty() { "" } else { ": " };
             format!("{} tracks{sep}{}{more}", many.len(), names.join(", "))

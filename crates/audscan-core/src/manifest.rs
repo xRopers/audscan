@@ -53,6 +53,9 @@ pub struct AudioEntry {
     pub tracks: Vec<Track>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// A loose Wwise WEM's name and events, when known (see [`crate::names`]).
+    #[serde(flatten)]
+    pub naming: crate::names::Naming,
     /// CRC-32 of the whole file, header included.
     #[serde(with = "hex_u32")]
     pub crc32: u32,
@@ -101,6 +104,7 @@ impl AudioEntry {
             wwise: i.wwise,
             tracks: i.tracks.clone(),
             note: i.note.clone(),
+            naming: i.naming.clone(),
             crc32: a.crc32,
             file: audio_filename(a.offset, a.extension()),
         }

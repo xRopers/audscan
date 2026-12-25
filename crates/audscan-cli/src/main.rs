@@ -3,10 +3,14 @@ use std::process::ExitCode;
 
 use anyhow::{Result, bail};
 use audscan_core::{
-    AudioEntry, AudioPlan, Container, ConvertError, ExtractOptions, FoundAudio, Manifest, Outcome, PackOptions, Placement,
-    Rejected, ScanOptions, SourceInfo, convert_wem, extract_all, input, load_edits, pack, scan,
+    AnyManifest, AudioEntry, AudioPlan, Container, ConvertError, ExtractOptions, ExtractedFile, FoundAudio, Manifest, Names, Outcome, PackOptions, Placement,
+    Rejected, ScanOptions, SourceInfo, convert_wem, extract_all, input, load_edits, ogg_opus_to_wem, pack, scan, wav_to_wem,
 };
+use audscan_core::names::name_file;
 use clap::{Args, Parser, Subcommand};
+
+mod folder;
+mod outputs;
 use serde::Serialize;
 
 #[derive(Parser)]
@@ -22,8 +26,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Find audio and optionally write a manifest
+    /// Find audio and optionally write a manifest. Given a folder, every file under it is
+    /// scanned (several at a time) and one manifest covers them all
     Scan {
+        /// A file, or a folder
         file: PathBuf,
         /// Write the manifest here
         #[arg(short, long, value_name = "MANIFEST")]
@@ -34,14 +40,24 @@ enum Command {
         /// List every track of an FMOD bank, and every file in a Wwise bank or package
         #[arg(long)]
         tracks: bool,
+        /// For a folder: list the audio in each file, not just how much each holds
+        #[arg(long)]
+        each: bool,
+        /// Wwise names: a SoundbanksInfo.xml/.json, or any text with event or bank names in
+        /// it (one per line, or Wwise's .txt lists). A SoundbanksInfo file in the folder (or
+        /// beside the file) is read without asking. Can be given more than once
+        #[arg(long, value_name = "FILE")]
+        names: Vec<PathBuf>,
         #[command(flatten)]
         filters: ScanArgs,
     },
     /// Extract the audio listed in a manifest (or found by a fresh scan if no manifest is
-    /// given), each as a file of its own: .wav, .wem, .fsb, .ogg, .bnk or .pck
+    /// given), each as a file of its own: .wav, .wem, .fsb, .ogg, .bnk or .pck. Given a
+    /// folder, each file's audio goes to <DIR>/<its path in the folder>/
     Extract {
+        /// A file, or a folder
         file: PathBuf,
-        /// Manifest from `audscan scan -o`
+        /// Manifest from `audscan scan -o` (for a folder, from scanning the folder)
         #[arg(short, long)]
         manifest: Option<PathBuf>,
         /// Output directory
@@ -59,6 +75,15 @@ enum Command {
         /// opens: Ogg for Vorbis and Opus, WAV for PCM and IMA ADPCM
         #[arg(long)]
         convert: bool,
+        /// With --split: name split Wwise sounds <ID>_<name>.wem (and banks <ID>_<name>.bnk)
+        /// when their Wwise names are known: from a SoundbanksInfo file near the input, from
+        /// --names, or from the manifest (scan it with --names). pack finds edits under
+        /// either name
+        #[arg(long, requires = "split")]
+        named: bool,
+        /// Name lists for --named, as for scan (not with --manifest: give them to scan)
+        #[arg(long, value_name = "FILE", requires = "named")]
+        names: Vec<PathBuf>,
         /// Filters for the fresh scan (ignored with --manifest)
         #[command(flatten)]
         filters: ScanArgs,
@@ -68,8 +93,10 @@ enum Command {
     /// changed track split out of a bank or package (a .wem or .bnk; for FSB5 a one-track
     /// .fsb of the bank's codec, or a .wav for a PCM bank). Banks are rebuilt around new
     /// tracks. A file that shrinks is padded to keep its place; one that grows only fits
-    /// at the end of the input
+    /// at the end of the input. Given a folder, each file with a folder of edits under --dir
+    /// is packed, and those that change are written to the same place under --output
     Pack {
+        /// A file, or a folder
         file: PathBuf,
         /// Manifest from `audscan scan -o` [default: scan the input again]
         #[arg(short, long)]
@@ -77,7 +104,8 @@ enum Command {
         /// Folder written by `audscan extract` (with `--split` to edit tracks)
         #[arg(short = 'd', long = "dir", value_name = "DIR")]
         dir: PathBuf,
-        /// Output file [default: <input stem>.packed.<ext> next to the input]
+        /// Output file [default: <input stem>.packed.<ext> next to the input]; for a folder,
+        /// an output folder [default: <folder>.packed next to it]
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// Show what would change without writing anything
@@ -96,9 +124,27 @@ enum Command {
         /// .wem files
         #[arg(required = true)]
         files: Vec<PathBuf>,
-        /// Output directory [default: next to each input]
+        /// Output directory [default: next to each input]. Files of the same name go into
+        /// folders named after the ones they came from
         #[arg(short = 'd', long = "dir", value_name = "DIR")]
         dir: Option<PathBuf>,
+    },
+    /// Make WEMs from WAV files (a Wwise PCM WEM, any bit depth or float made 16-bit) or
+    /// Ogg Opus files (a Wwise Opus WEM holding the same packets, mono or stereo), written
+    /// next to each as <name>.wem or into --dir. `pack` does this by itself for a .wav,
+    /// .opus or .ogg put beside a .wem in an extract folder
+    Encode {
+        /// .wav, .opus or .ogg files
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Output directory [default: next to each input]. Files of the same name go into
+        /// folders named after the ones they came from
+        #[arg(short = 'd', long = "dir", value_name = "DIR")]
+        dir: Option<PathBuf>,
+        /// The WEM to be replaced: a WAV must have its channels and sample rate (Opus its
+        /// channels), and the new WEM gets its byte order and channel layout
+        #[arg(long, value_name = "WEM")]
+        like: Option<PathBuf>,
     },
 }
 
@@ -147,10 +193,21 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
-        Command::Scan { file, output, show_rejected, tracks, filters } => {
+        Command::Scan { file, output, show_rejected, tracks, each, names, filters } => {
+            let extra = load_names(&names)?;
+            if file.is_dir() {
+                let show = folder::ScanShow { json: cli.json, each, tracks, show_rejected };
+                return folder::scan_folder(&file, output.as_deref(), &filters, show, extra);
+            }
             let data = input::open(&file)?;
             let opts = filters.options();
-            let report = scan(&data, &opts);
+            let mut report = scan(&data, &opts);
+            let names = extra;
+            for info in name_file(&file, &data, &mut report.audio, names)? {
+                if !cli.json {
+                    println!("names from {}", info.display());
+                }
+            }
             let manifest = Manifest::new(SourceInfo::describe(&file, &data), opts, &report.audio);
             if let Some(path) = &output {
                 manifest.save(path)?;
@@ -174,21 +231,18 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Convert { files, dir } => {
             use rayon::prelude::*;
-            let results: Vec<_> = files
+            let jobs = outputs::plan(files, dir.as_deref())?;
+            let results: Vec<_> = jobs
                 .par_iter()
-                .map(|input| {
+                .map(|outputs::Job { input, output }| {
                     let result = (|| -> Result<(PathBuf, String, Option<String>)> {
                         let data = std::fs::read(input)?;
                         let c = convert_wem(&data)?;
-                        let name = input.with_extension(c.extension);
-                        let out = match &dir {
-                            Some(d) => d.join(name.file_name().unwrap()),
-                            None => name,
-                        };
+                        let out = output.with_extension(c.extension);
                         if same_file(&out, input) {
                             bail!("the output would overwrite the input");
                         }
-                        if let Some(d) = &dir {
+                        if dir.is_some() && let Some(d) = out.parent() {
                             std::fs::create_dir_all(d)?;
                         }
                         std::fs::write(&out, &c.bytes)?;
@@ -230,11 +284,74 @@ fn run(cli: Cli) -> Result<()> {
                 bail!("{failed} file(s) couldn't be converted");
             }
         }
+        Command::Encode { files, dir, like } => {
+            let like = like.map(std::fs::read).transpose()?;
+            let jobs = outputs::plan(files, dir.as_deref())?;
+            let results: Vec<_> = jobs
+                .iter()
+                .map(|outputs::Job { input, output }| {
+                    let result = (|| -> Result<(PathBuf, &str, Vec<String>)> {
+                        let bytes = std::fs::read(input)?;
+                        let (e, codec) = if bytes.starts_with(b"OggS") {
+                            (ogg_opus_to_wem(&bytes, like.as_deref())?, "Wwise Opus")
+                        } else {
+                            (wav_to_wem(&bytes, like.as_deref())?, "Wwise PCM 16-bit")
+                        };
+                        let out = output.with_extension("wem");
+                        if same_file(&out, input) {
+                            bail!("the output would overwrite the input");
+                        }
+                        if dir.is_some() && let Some(d) = out.parent() {
+                            std::fs::create_dir_all(d)?;
+                        }
+                        std::fs::write(&out, &e.bytes)?;
+                        Ok((out, codec, e.notes))
+                    })();
+                    (input, result)
+                })
+                .collect();
+            let failed = results.iter().filter(|(_, r)| r.is_err()).count();
+            if cli.json {
+                let rows: Vec<_> = results
+                    .iter()
+                    .map(|(input, r)| match r {
+                        Ok((out, codec, notes)) => serde_json::json!({
+                            "input": input.display().to_string(),
+                            "output": out.display().to_string(),
+                            "codec": codec,
+                            "notes": notes,
+                        }),
+                        Err(e) => serde_json::json!({ "input": input.display().to_string(), "error": format!("{e:#}") }),
+                    })
+                    .collect();
+                print_json(&rows)?;
+            } else {
+                for (input, r) in &results {
+                    match r {
+                        Ok((out, codec, notes)) => {
+                            println!("{} -> {} ({codec})", input.display(), out.display());
+                            for note in notes {
+                                println!("    note: {note}");
+                            }
+                        }
+                        Err(e) => println!("{}: {e:#}", input.display()),
+                    }
+                }
+                println!("{} made, {failed} not", results.len() - failed);
+            }
+            if failed > 0 {
+                bail!("{failed} file(s) couldn't be made WEMs");
+            }
+        }
         Command::Pack { file, manifest, dir, output, dry_run, force, filters } => {
+            if file.is_dir() {
+                let args = folder::PackArgs { manifest: manifest.as_deref(), dir: &dir, output, dry_run, force, json: cli.json };
+                return folder::pack_folder(&file, args, &filters);
+            }
             let data = input::open(&file)?;
-            let manifest = load_or_scan(&file, &data, manifest.as_deref(), &filters)?;
+            let manifest = load_or_scan(&file, &data, manifest.as_deref(), &filters, None)?;
             let found = load_edits(&data, &manifest, &dir)?;
-            let result = pack(&data, &manifest, &found.edits, &PackOptions { verify_source: !force })?;
+            let result = pack(&data, &manifest, &found.edits, &PackOptions { verify_source: !force, ..PackOptions::default() })?;
             let output = output.unwrap_or_else(|| default_output(&file));
             let write = !dry_run && result.changed() > 0;
             if write {
@@ -277,27 +394,26 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
         }
-        Command::Extract { file, manifest, dir, force, split, convert, filters } => {
+        Command::Extract { file, manifest, dir, force, split, convert, named, names, filters } => {
+            let opts = ExtractOptions { verify_source: !force, split, convert, named };
+            if !names.is_empty() && manifest.is_some() {
+                bail!("--names can't be used with --manifest: give the names to `audscan scan`, whose manifest keeps them");
+            }
+            let names = named.then(|| load_names(&names)).transpose()?;
+            if file.is_dir() {
+                return folder::extract_folder(&file, manifest.as_deref(), &dir, &opts, &filters, names, cli.json);
+            }
             let data = input::open(&file)?;
-            let manifest = load_or_scan(&file, &data, manifest.as_deref(), &filters)?;
+            let manifest = load_or_scan(&file, &data, manifest.as_deref(), &filters, names)?;
             if manifest.audio.is_empty() {
                 bail!("no audio to extract");
             }
-            let files = extract_all(&data, &manifest, &dir, &ExtractOptions { verify_source: !force, split, convert })?;
+            if named && !cli.json {
+                print_naming_hint(std::slice::from_ref(&manifest));
+            }
+            let files = extract_all(&data, &manifest, &dir, &opts)?;
             if cli.json {
-                let rows: Vec<_> = files
-                    .iter()
-                    .map(|f| ExtractJson {
-                        id: f.id,
-                        offset: f.offset,
-                        path: f.path.display().to_string(),
-                        size: f.size,
-                        split: f.split.iter().map(|p| p.display().to_string()).collect(),
-                        converted: f.converted.iter().map(|p| p.display().to_string()).collect(),
-                        not_converted: f.not_converted.iter().map(|(p, e)| (p.display().to_string(), e.to_string())).collect(),
-                        convert_notes: f.convert_notes.iter().map(|(p, n)| (p.display().to_string(), n.clone())).collect(),
-                    })
-                    .collect();
+                let rows: Vec<_> = files.iter().map(ExtractJson::from).collect();
                 print_json(&rows)?;
             } else {
                 println!("{} audio file(s) extracted to {}", files.len(), dir.display());
@@ -317,13 +433,32 @@ fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
-/// The manifest at `path`, or one from scanning `data` now.
-fn load_or_scan(file: &Path, data: &[u8], path: Option<&Path>, filters: &ScanArgs) -> Result<Manifest> {
+/// For `extract --named`: say so when no split track has a Wwise name.
+fn print_naming_hint(manifests: &[Manifest]) {
+    let named = manifests.iter().flat_map(|m| &m.audio).flat_map(|a| &a.tracks).filter(|t| t.naming.wwise_name.is_some()).count();
+    if named == 0 {
+        println!("no Wwise names known, so split files keep their IDs (a SoundbanksInfo file near the input, or --names, gives names)");
+    } else {
+        println!("{named} track(s) have Wwise names for their split files");
+    }
+}
+
+/// The manifest at `path`, or one from scanning `data` now (named with `names` and the
+/// file's own banks, when given: see [`name_file`]).
+fn load_or_scan(file: &Path, data: &[u8], path: Option<&Path>, filters: &ScanArgs, names: Option<Names>) -> Result<Manifest> {
     Ok(match path {
-        Some(path) => Manifest::load(path)?,
+        Some(path) => match AnyManifest::load(path)? {
+            AnyManifest::File(m) => m,
+            AnyManifest::Dir(_) => bail!("{} is a folder's manifest; give the folder, or a manifest of this file", path.display()),
+        },
         None => {
             let opts = filters.options();
-            let found = scan(data, &opts).audio;
+            let mut found = scan(data, &opts).audio;
+            if let Some(names) = names {
+                for info in name_file(file, data, &mut found, names)? {
+                    println!("names from {}", info.display());
+                }
+            }
             Manifest::new(SourceInfo::describe(file, data), opts, &found)
         }
     })
@@ -491,13 +626,19 @@ fn print_audio(audio: &[FoundAudio], tracks: bool) {
         if let Some(note) = &i.note {
             println!("{:>12}  note: {note}", "");
         }
+        if !i.naming.is_empty() {
+            println!("{:>12}  {}", "", i.naming.summary(3));
+        }
         if tracks && (i.tracks.len() > 1 || i.tracks.iter().any(|t| t.extension.is_some())) {
             for (n, t) in i.tracks.iter().enumerate() {
                 let seconds = t.samples.filter(|_| t.sample_rate > 0).map(|s| s as f64 / f64::from(t.sample_rate));
-                let name = match &t.language {
+                let mut name = match &t.language {
                     Some(lang) => format!("{} [{lang}]", t.display_name()),
                     None => t.display_name(),
                 };
+                if !t.naming.is_empty() {
+                    name = format!("{name}  {}", t.naming.summary(3));
+                }
                 println!(
                     "{:>12}  {:>10}  {:<6}  {:<18}  {:>2}  {:>6}  {:>10}  {name}",
                     format!("#{n}"),
@@ -516,6 +657,20 @@ fn print_audio(audio: &[FoundAudio], tracks: bool) {
     }
 }
 
+/// Every name list given with `--names`, read into one.
+fn load_names(paths: &[PathBuf]) -> Result<Names> {
+    let mut names = Names::default();
+    for path in paths {
+        let more = Names::load(path)?;
+        if more.is_empty() {
+            bail!("{} has no names in it", path.display());
+        }
+        names.merge(more);
+    }
+    Ok(names)
+}
+
+
 fn print_rejected(rejected: &[Rejected]) {
     println!("Not usable:");
     for r in rejected {
@@ -527,5 +682,20 @@ fn same_file(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
+    }
+}
+
+impl From<&ExtractedFile> for ExtractJson {
+    fn from(f: &ExtractedFile) -> Self {
+        Self {
+            id: f.id,
+            offset: f.offset,
+            path: f.path.display().to_string(),
+            size: f.size,
+            split: f.split.iter().map(|p| p.display().to_string()).collect(),
+            converted: f.converted.iter().map(|p| p.display().to_string()).collect(),
+            not_converted: f.not_converted.iter().map(|(p, e)| (p.display().to_string(), e.to_string())).collect(),
+            convert_notes: f.convert_notes.iter().map(|(p, n)| (p.display().to_string(), n.clone())).collect(),
+        }
     }
 }

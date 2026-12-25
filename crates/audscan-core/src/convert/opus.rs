@@ -14,15 +14,20 @@ use super::ogg_out::OggWriter;
 use super::wem::Wem;
 use super::ConvertError;
 
-/// Samples (at 48 kHz) in one Opus packet, from its TOC byte (RFC 6716, 3.1).
-fn packet_samples(packet: &[u8]) -> Result<u64, ConvertError> {
-    let toc = *packet.first().ok_or_else(|| ConvertError::Invalid("an empty Opus packet".into()))?;
+/// Samples (at 48 kHz) in one frame of an Opus packet, from its TOC byte (RFC 6716, 3.1).
+pub(crate) fn frame_samples(toc: u8) -> u64 {
     let config = usize::from(toc >> 3);
-    let frame = match config {
+    match config {
         0..=11 => [480, 960, 1920, 2880][config % 4],
         12..=15 => [480, 960][config % 2],
         _ => [120, 240, 480, 960][config % 4],
-    };
+    }
+}
+
+/// Samples (at 48 kHz) in one Opus packet, from its TOC byte (RFC 6716, 3.1).
+pub(crate) fn packet_samples(packet: &[u8]) -> Result<u64, ConvertError> {
+    let toc = *packet.first().ok_or_else(|| ConvertError::Invalid("an empty Opus packet".into()))?;
+    let frame = frame_samples(toc);
     let frames = match toc & 3 {
         0 => 1,
         1 | 2 => 2,

@@ -1,15 +1,19 @@
 //! Converting WEMs to files any player opens: Wwise Vorbis and Opus to Ogg (the packets
 //! rewrapped, not re-encoded), PCM, IMA ADPCM and PTADPCM to WAV. The older Opus variants
-//! aren't converted yet.
+//! aren't converted yet. The other way, [`wav_to_wem`] makes a Wwise PCM WEM from a WAV and
+//! [`ogg_opus_to_wem`] a Wwise Opus WEM from Ogg Opus.
 
 mod adpcm;
 mod bits;
+mod encode;
 pub(crate) mod ogg_out;
 mod opus;
+pub(crate) mod prefetch;
 mod vorbis;
 mod wem;
 
 use crate::formats::riff::parse_prefix;
+pub use encode::{Encoded, ogg_opus_to_wem, wav_to_wem};
 use wem::Wem;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

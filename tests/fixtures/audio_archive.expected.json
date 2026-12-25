@@ -479,14 +479,14 @@
     {
       "channels": 1,
       "codec": "Wwise Vorbis",
-      "crc32": "55319d6b",
+      "crc32": "a7f7207a",
       "format": "bnk",
       "label": "bnk BE",
       "noted": false,
       "offset": 26009,
       "sample_rate": 32000,
       "samples": 64000,
-      "size": 484,
+      "size": 516,
       "tracks": [
         {
           "channels": 1,
@@ -511,7 +511,7 @@
       "format": "bnk",
       "label": "bnk",
       "noted": false,
-      "offset": 26526,
+      "offset": 26558,
       "sample_rate": 0,
       "samples": null,
       "size": 62,
@@ -520,14 +520,14 @@
     {
       "channels": 2,
       "codec": "Wwise Vorbis",
-      "crc32": "df899a1a",
+      "crc32": "33f10ab1",
       "format": "pck",
       "label": "pck",
       "noted": false,
-      "offset": 26642,
+      "offset": 26674,
       "sample_rate": 48000,
       "samples": null,
-      "size": 1592,
+      "size": 1624,
       "tracks": [
         {
           "channels": 0,
@@ -538,7 +538,7 @@
           "noted": false,
           "range": [
             176,
-            258
+            290
           ],
           "sample_rate": 0,
           "samples": null
@@ -551,7 +551,7 @@
           "name": "100",
           "noted": false,
           "range": [
-            448,
+            480,
             494
           ],
           "sample_rate": 48000,
@@ -565,7 +565,7 @@
           "name": "100",
           "noted": false,
           "range": [
-            944,
+            976,
             294
           ],
           "sample_rate": 48000,
@@ -579,7 +579,7 @@
           "name": "4294967297",
           "noted": false,
           "range": [
-            1248,
+            1280,
             344
           ],
           "sample_rate": 44100,
@@ -594,7 +594,7 @@
       "format": "pck",
       "label": "pck",
       "noted": false,
-      "offset": 28291,
+      "offset": 28355,
       "sample_rate": 44100,
       "samples": 100,
       "size": 2516,
@@ -619,37 +619,37 @@
   "description": "WAV, WEM (RIFF and RIFX), FSB5 (also inside a .bank), Ogg Vorbis/Opus/FLAC, chained and multiplexed Ogg, and traps",
   "rejected": [
     {
-      "offset": 31073,
+      "offset": 31137,
       "reason": "no fmt chunk"
     },
     {
-      "offset": 31236,
+      "offset": 31300,
       "reason": "unknown codec 99"
     },
     {
-      "offset": 31366,
+      "offset": 31430,
       "reason": "track 0's header is cut off"
     },
     {
-      "offset": 31442,
+      "offset": 31506,
       "reason": "the tracks need 100 bytes of data"
     },
     {
-      "offset": 31678,
+      "offset": 31742,
       "reason": "media 1 runs past the end of the DATA section"
     },
     {
-      "offset": 31894,
+      "offset": 31958,
       "reason": "file 9 runs past the end of the input"
     },
     {
-      "offset": 32033,
+      "offset": 32097,
       "reason": "the first page's CRC doesn't match"
     },
     {
-      "offset": 32140,
+      "offset": 32204,
       "reason": "runs past the end of the file"
     }
   ],
-  "size": 33175
+  "size": 33239
 }
