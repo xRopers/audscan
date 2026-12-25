@@ -161,7 +161,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "audscan-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "audscan-core",
@@ -175,7 +175,7 @@ dependencies = [
 
 [[package]]
 name = "audscan-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "audscan-fixtures",
  "crc32fast",
@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "audscan-fixtures"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crc32fast",
  "serde_json",
@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "audscan-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "audscan-core",
